@@ -78,27 +78,39 @@ def crests(league):
      u=logos[0].get('href','')
      if not u.startswith('https://'):continue
      for k in ('displayName','shortDisplayName','name','location','abbreviation'):
-      if t.get(k):out[norm(t[k])]=u
+      if t.get(k):out[t[k]]=u
   return out
  except Exception as e:
   print('ESPN logos',league,str(e));return {}
 def logo_for(logos,name):
- key=norm(name); key=ALIASES.get(key,key)
- if key in logos:return logos[key]
- variants={key,key.removeprefix('fc'),key.removesuffix('fc'),key.removesuffix('sk')}
- hits={v for k,v in logos.items() if k in variants or k.removesuffix('fc') in variants or k.removesuffix('sk') in variants}
+ keys=namekeys(name)
+ hits={v for k,v in logos.items() if keys & namekeys(k)}
  return next(iter(hits)) if len(hits)==1 else None
 def espn_json(league,path):
  url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/'+path
  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:return json.load(r)
 def teamkeys(t):
  return set().union(*(namekeys(t[k]) for k in ('displayName','shortDisplayName','name','location','abbreviation') if t.get(k)))
+# Explicit club aliases; never use fuzzy substring matching.
+ALIASES.update({
+ 'rcdespanyoldebarcelona':'espanyol','rcdespanyol':'espanyol','espanyolbarcelona':'espanyol',
+ 'atleticodemadrid':'atleticomadrid','atletico':'atleticomadrid',
+ 'celta':'celtavigo','rcceltadevigo':'celtavigo','celtadevigo':'celtavigo','rccelta':'celtavigo',
+ 'deportivoalaves':'alaves','rcdeportivo':'deportivolacoruna','deportivo':'deportivolacoruna','rcdeportivodelacoruna':'deportivolacoruna',
+ 'realracingclubdesantander':'racingsantander','racingdesantander':'racingsantander',
+ 'istanbulbasaksehir':'basaksehir','istanbulbasaksehirfk':'basaksehir','erzurumspor':'erzurumspor','bb erzurumspor'.replace(' ',''):'erzurumspor','buyuksehirbelediyeerzurumspor':'erzurumspor',
+ 'internazionale':'intermilan','parissg':'parissaintgermain','olympiquemarseille':'marseille','olympiquelyonnais':'lyon',
+ 'bayer04leverkusen':'bayerleverkusen','borussiamgladbach':'borussiamonchengladbach','gladbach':'borussiamonchengladbach',
+ 'sportinglisbon':'sportingcp','sportingclubedeportugal':'sportingcp','psveindhoven':'psv',
+ 'clubbruggekv':'clubbrugge','unionstgilloise':'unionsaintgilloise'})
 def namekeys(v):
- k=norm(v);k=ALIASES.get(k,k)
- out={k}
- for suffix in ('footballclub','futbolkulubu','sporclub','fc','sk','fk','cf','sc'):
-  if k.endswith(suffix) and len(k)-len(suffix)>=4:out.add(k[:-len(suffix)]);out.add(ALIASES.get(k[:-len(suffix)],k[:-len(suffix)]))
- return out
+ words=re.findall(r'[a-z0-9]+',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
+ raw=norm(v);variants={raw}
+ affixes={'fc','cf','sc','sk','fk','ca','rc','rcd','ud','cd','ac','as','ssc','sv','vfb','vfl','kv','krc','ks','mks'}
+ while len(words)>1 and words[0] in affixes:words.pop(0)
+ while len(words)>1 and words[-1] in affixes:words.pop()
+ variants.add(''.join(words))
+ return {ALIASES.get(k,k) for k in variants if k}
 def scoreboard_events(league,today):
  # Avoid the optional limit parameter and isolate failures by calendar day.
  events={};ok=0
@@ -143,7 +155,14 @@ def enrich(matches,league,today,archive):
     if h & teamkeys(teams['home']['team']) and a & teamkeys(teams['away']['team']) and abs((kick.astimezone(zone).date()-dt.date.fromisoformat(m['date'])).days)<=1:candidates.append((ev,c,teams,kick))
    except (KeyError,ValueError,IndexError,TypeError):continue
   if len(candidates)!=1:
-   unmatched+=1;print('ESPN match unresolved',league,m['date'],m['home'],m['away'],len(candidates));continue
+   unmatched+=1;print('ESPN match unresolved',league,m['date'],m['home'],m['away'],len(candidates))
+   nearby=[]
+   for ev in events:
+    try:
+     day=dt.datetime.fromisoformat(ev['date'].replace('Z','+00:00')).astimezone(zone).date()
+     if day==dt.date.fromisoformat(m['date']):nearby.append(ev.get('name') or ev.get('shortName') or str(ev.get('id')))
+    except (KeyError,ValueError,TypeError):continue
+   print('ESPN same-day candidates',league,m['date'],nearby);continue
   matched+=1
   ev,c,teams,kick=candidates[0]
   for side in ('home','away'):
