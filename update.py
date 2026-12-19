@@ -1,0 +1,62 @@
+import csv,io,json,math,datetime as dt,hashlib,urllib.request,os,statistics
+from pathlib import Path
+ROOT=Path(__file__).parent
+BASE='https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data/'
+LEAGUES=[('ENG_1_premier-league','Premier League','Anglia'),('ESP_1_la-liga','La Liga','Hiszpania'),('GER_1_bundesliga','Bundesliga','Niemcy'),('ITA_1_serie-a','Serie A','Włochy'),('FRA_1_ligue-1','Ligue 1','Francja'),('POR_1_primeira-liga','Primeira Liga','Portugalia'),('NED_1_eredivisie','Eredivisie','Holandia'),('POL_1_ekstraklasa','Ekstraklasa','Polska'),('BEL_1_pro-league','Pro League','Belgia'),('TUR_1_super-lig','Süper Lig','Turcja'),('UEFA_1_champions-league','Liga Mistrzów','Europa'),('UEFA_2_europa-league','Liga Europy','Europa'),('UEFA_3_conference-league','Liga Konferencji','Europa')]
+def fetch(folder,kind,season):
+ with urllib.request.urlopen(BASE+folder+'/'+kind+'_'+season+'.csv',timeout=20) as r:return list(csv.DictReader(io.StringIO(r.read().decode('utf-8-sig'))))
+def num(r,k):
+ try:
+  n=int(r[k]);return n if n>=0 else None
+ except (ValueError,TypeError,KeyError):return None
+def pair(r,k):
+ if k.startswith('goals'):
+  a,b=num(r,'ft_home'),num(r,'ft_away');h,j=num(r,'ht_home'),num(r,'ht_away')
+  if k.endswith('1h'):return h,j
+  if k.endswith('2h'):return (a-h,b-j) if None not in (a,b,h,j) and a>=h and b>=j else (None,None)
+  return a,b
+ suffix='_1h' if k.endswith('1h') else '_2h' if k.endswith('2h') else ''
+ return num(r,'home_corners'+suffix),num(r,'away_corners'+suffix)
+def distribution(mean,var):
+ if mean<=0:return [1.0]+[0.0]*80
+ if var>mean+0.01:
+  r=mean*mean/(var-mean);p=r/(r+mean);out=[p**r]
+  for k in range(1,81):out.append(out[-1]*(k-1+r)/k*(1-p))
+ else:
+  out=[math.exp(-mean)]
+  for k in range(1,81):out.append(out[-1]*mean/k)
+ return out
+def predict(rows,m,n,k):
+ h,a=m['home'],m['away'];hist=[]
+ for team in (h,a):
+  vals=[]
+  for r in rows:
+   if r['date']>=m['date'] or team not in (r['home'],r['away']):continue
+   x,y=pair(r,k)
+   if None in (x,y):continue
+   vals.append((x,y) if r['home']==team else (y,x))
+  hist.append(vals[-n:])
+ if min(map(len,hist))<5:return None
+ def avg(v,i):return sum((j+1)*x[i] for j,x in enumerate(v))/sum(range(1,len(v)+1))
+ hm=(avg(hist[0],0)+avg(hist[1],1))/2;am=(avg(hist[1],0)+avg(hist[0],1))/2
+ mean=hm if k.endswith('_home') else am if k.endswith('_away') else hm+am
+ vals=[sum(x) for v in hist for x in v] if not k.endswith(('_home','_away')) else [x[0] for x in hist[0 if k.endswith('_home') else 1]]
+ dist=distribution(mean,statistics.variance(vals));lines=[]
+ for i in range(0,20 if k.startswith('corners') else 8):
+  p=round(100*min(1,sum(dist[:i+1])));lines.extend([dict(side='Under',line=i+.5,p=p),dict(side='Over',line=i+.5,p=100-p)])
+ return dict(mean=round(mean,1),reliability='średnia' if min(map(len,hist))>=10 else 'niska',lines=lines)
+def main():
+ today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0
+ for folder,league,country in LEAGUES:
+  try:
+   rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1
+   rows=sorted({(r['date'],r['home'],r['away']):r for r in rows if r.get('date') and r.get('home') and r.get('away')}.values(),key=lambda r:r['date'])
+   for r in fixtures:
+    if not r.get('date') or not r.get('home') or not r.get('away'):continue
+    if not str(today-dt.timedelta(days=1))<=r['date']<=str(today+dt.timedelta(days=14)):continue
+    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};matches.append(m)
+  except Exception as e:
+   errors.append(folder+': '+str(e));matches.extend(m for m in old.get('matches',[]) if m['league']==league)
+ if not success:raise RuntimeError('No source available; previous data retained')
+ result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in matches}.values()),'errors':errors,'performance':{'message':'Model wstępny, brak zweryfikowanej kalibracji i automatycznego rozliczania.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
+if __name__=='__main__':main()
