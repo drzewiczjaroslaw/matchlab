@@ -103,6 +103,19 @@ ALIASES.update({
  'bayer04leverkusen':'bayerleverkusen','borussiamgladbach':'borussiamonchengladbach','gladbach':'borussiamonchengladbach',
  'sportinglisbon':'sportingcp','sportingclubedeportugal':'sportingcp','psveindhoven':'psv',
  'clubbruggekv':'clubbrugge','unionstgilloise':'unionsaintgilloise'})
+# Exact aliases observed in the 0.10 diagnostic logs.
+ALIASES.update({
+ '1fsvmainz05':'mainz','fsvmainz05':'mainz','mainz05':'mainz',
+ '1fckoln':'cologne','fckoln':'cologne','koln':'cologne','fccologne':'cologne',
+ 'sv07elversberg':'elversberg','07elversberg':'elversberg','svelversberg':'elversberg',
+ 'hamburgersv':'hamburg','hamburgsv':'hamburg','hamburger':'hamburg',
+ 'fcbayernmunchen':'bayernmunich','bayernmunchen':'bayernmunich',
+ 'stadebrestois29':'brest','stadebrestois':'brest','olympiquedemarseille':'marseille',
+ 'ogcnice':'nice','estactroyes':'troyes','staderennaisfc':'rennes','staderennais':'rennes',
+ 'angerssco':'angers','estrelaamadora':'estrela',
+ 'maritimom':'maritimo','slbenfica':'benfica','estorilpraia':'estoril',
+ 'excelsiorrotterdam':'excelsior','azalkmaar':'az','erzurumbb':'erzurumspor',
+ 'amedsfk':'amedspor','amed':'amedspor'})
 def namekeys(v):
  words=re.findall(r'[a-z0-9]+',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
  raw=norm(v);variants={raw}
