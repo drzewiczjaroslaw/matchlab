@@ -114,5 +114,5 @@ def main():
    errors.append(folder+': '+str(e));matches.extend(m for m in old.get('matches',[]) if m['league']==league)
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
- result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in matches}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
+ result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
 if __name__=='__main__':main()
