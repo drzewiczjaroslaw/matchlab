@@ -87,6 +87,45 @@ def logo_for(logos,name):
  variants={key,key.removeprefix('fc'),key.removesuffix('fc'),key.removesuffix('sk')}
  hits={v for k,v in logos.items() if k in variants or k.removesuffix('fc') in variants or k.removesuffix('sk') in variants}
  return next(iter(hits)) if len(hits)==1 else None
+def espn_json(league,path):
+ url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/'+path
+ with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:return json.load(r)
+def teamkeys(t):
+ return {ALIASES.get(norm(t[k]),norm(t[k])) for k in ('displayName','shortDisplayName','name','location','abbreviation') if t.get(k)}
+def enrich(matches,league,today,archive):
+ from zoneinfo import ZoneInfo
+ zone=ZoneInfo('Europe/Warsaw')
+ try:
+  dates=(today-dt.timedelta(days=2)).strftime('%Y%m%d')+'-'+(today+dt.timedelta(days=2)).strftime('%Y%m%d')
+  events=espn_json(league,'scoreboard?limit=200&dates='+dates).get('events',[])
+ except Exception as e:
+  print('ESPN scoreboard',league,e);return
+ for m in matches:
+  if m['league']!=league:continue
+  h=ALIASES.get(norm(m['home']),norm(m['home']));a=ALIASES.get(norm(m['away']),norm(m['away']))
+  candidates=[]
+  for ev in events:
+   try:
+    c=ev['competitions'][0];teams={x['homeAway']:x for x in c['competitors']};kick=dt.datetime.fromisoformat(ev['date'].replace('Z','+00:00'))
+    if h in teamkeys(teams['home']['team']) and a in teamkeys(teams['away']['team']) and abs((kick.date()-dt.date.fromisoformat(m['date'])).days)<=1:candidates.append((ev,c,teams,kick))
+   except (KeyError,ValueError,IndexError,TypeError):continue
+  if len(candidates)!=1:continue
+  ev,c,teams,kick=candidates[0];m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']='ESPN';status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state
+  if status.get('completed') and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN'):
+   try:
+    score=[int(teams[k]['score']) for k in ('home','away')];m['status']='finished';m['score']=score
+    if m['id'] in archive and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL'):archive[m['id']]['actual']['goals']=sum(score)
+   except (KeyError,ValueError,TypeError):pass
+  if abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>86400:continue
+  try:
+   d=espn_json(league,'summary?event='+str(int(ev['id'])))
+   officials=d.get('gameInfo',{}).get('officials',[]);m['officials']=[str(o.get('displayName') or o.get('fullName') or '') for o in officials if isinstance(o,dict) and (o.get('displayName') or o.get('fullName'))]
+   lineups=[]
+   for roster in d.get('rosters',[]):
+    starters=[str(x.get('athlete',{}).get('displayName')) for x in roster.get('roster',[]) if x.get('starter') is True and x.get('athlete',{}).get('displayName')]
+    if len(starters)==11:lineups.append({'team':roster.get('team',{}).get('displayName',''), 'players':starters,'formation':roster.get('formation','')})
+   m['lineups']=lineups
+  except Exception as e:print('ESPN summary',league,e)
 def main():
  today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
  for folder,league,country in LEAGUES:
@@ -112,6 +151,9 @@ def main():
      if selected:archive[m['id']]={'date':m['date'],'league':league,'at':now.isoformat(),'picks':selected,'actual':{}}
   except Exception as e:
    errors.append(folder+': '+str(e));matches.extend(m for m in old.get('matches',[]) if m['league']==league)
+ for _,league,_ in LEAGUES:
+  try:enrich(matches,league,today,archive)
+  except Exception as e:print('ESPN enrichment',league,e)
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
  result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
