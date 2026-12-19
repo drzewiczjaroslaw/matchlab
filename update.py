@@ -64,6 +64,7 @@ ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':
 def norm(v):
  return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
 ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan','eyupspor':'eyupspor','konyaspor':'konyaspor','athleticbilbao':'athleticclub','atleticomadrid':'atleticomadrid','bayern':'bayernmunich','dortmund':'borussiadortmund','sporting':'sportingcp','wolves':'wolverhamptonwanderers'}
+ALIASES.update({'hull':'hullcity','leeds':'leedsunited','ipswich':'ipswichtown','coventry':'coventrycity','westham':'westhamunited','racingclub':'racingsantander','rracingclub':'racingsantander','realracingclub':'racingsantander','racingdesantander':'racingsantander','sevillafc':'sevilla','tottenham':'tottenhamhotspur','manunited':'manchesterunited','nottingham':'nottinghamforest','brightonandhovealbion':'brightonhovealbion'})
 def crests(league):
  try:
   url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/teams?limit=100'
@@ -76,7 +77,7 @@ def crests(league):
      if not logos:continue
      u=logos[0].get('href','')
      if not u.startswith('https://'):continue
-     for k in ('displayName','shortDisplayName','name','location'):
+     for k in ('displayName','shortDisplayName','name','location','abbreviation'):
       if t.get(k):out[norm(t[k])]=u
   return out
  except Exception as e:
@@ -91,17 +92,17 @@ def espn_json(league,path):
  url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/'+path
  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:return json.load(r)
 def teamkeys(t):
- return set().union(*(namekeys(t[k]) for k in ('displayName','shortDisplayName','name','location') if t.get(k)))
+ return set().union(*(namekeys(t[k]) for k in ('displayName','shortDisplayName','name','location','abbreviation') if t.get(k)))
 def namekeys(v):
  k=norm(v);k=ALIASES.get(k,k)
  out={k}
  for suffix in ('footballclub','futbolkulubu','sporclub','fc','sk','fk','cf','sc'):
-  if k.endswith(suffix) and len(k)-len(suffix)>=4:out.add(k[:-len(suffix)])
+  if k.endswith(suffix) and len(k)-len(suffix)>=4:out.add(k[:-len(suffix)]);out.add(ALIASES.get(k[:-len(suffix)],k[:-len(suffix)]))
  return out
 def scoreboard_events(league,today):
  # Avoid the optional limit parameter and isolate failures by calendar day.
  events={};ok=0
- for offset in range(-2,3):
+ for offset in range(-2,16):
   day=(today+dt.timedelta(days=offset)).strftime('%Y%m%d')
   try:
    data=espn_json(league,'scoreboard?dates='+day)
@@ -110,7 +111,7 @@ def scoreboard_events(league,today):
    for ev in data['events']:
     if ev.get('id'):events[str(ev['id'])]=ev
   except Exception as e:print('ESPN daily',league,day,str(e))
- print('ESPN days',league,ok,'/ 5')
+ print('ESPN days',league,ok,'/ 18')
  return list(events.values())
 
 def retain_verified(matches,old):
@@ -131,6 +132,7 @@ def enrich(matches,league,today,archive):
  zone=ZoneInfo('Europe/Warsaw')
  events=scoreboard_events(league,today)
  print('ESPN scoreboard',league,'events:',len(events))
+ matched=0;unmatched=0
  for m in matches:
   if m['league']!=league:continue
   h=namekeys(m['home']);a=namekeys(m['away'])
@@ -141,7 +143,8 @@ def enrich(matches,league,today,archive):
     if h & teamkeys(teams['home']['team']) and a & teamkeys(teams['away']['team']) and abs((kick.astimezone(zone).date()-dt.date.fromisoformat(m['date'])).days)<=1:candidates.append((ev,c,teams,kick))
    except (KeyError,ValueError,IndexError,TypeError):continue
   if len(candidates)!=1:
-   print('ESPN match unresolved',league,m['date'],m['home'],m['away'],len(candidates));continue
+   unmatched+=1;print('ESPN match unresolved',league,m['date'],m['home'],m['away'],len(candidates));continue
+  matched+=1
   ev,c,teams,kick=candidates[0]
   for side in ('home','away'):
    t=teams[side]['team'];logo=t.get('logo') or next((x.get('href') for x in t.get('logos',[]) if x.get('href')),None)
@@ -171,6 +174,7 @@ def enrich(matches,league,today,archive):
        break
     if len(totals)==2 and min(totals)>=0:archive[m['id']]['actual']['corners']=sum(totals)
   except Exception as e:print('ESPN summary',league,e)
+ print('ESPN matched',league,matched,'unmatched',unmatched)
 def main():
  from zoneinfo import ZoneInfo
  today=dt.datetime.now(ZoneInfo('Europe/Warsaw')).date();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
