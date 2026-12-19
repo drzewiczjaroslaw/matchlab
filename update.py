@@ -57,11 +57,11 @@ def history(rows,m,team=None):
 ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
 def norm(v):
  return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower()).encode('ascii','ignore').decode())
-ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan'}
+ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan','eyupspor':'eyupspor','konyaspor':'konyaspor','athleticbilbao':'athleticclub','atleticomadrid':'atleticomadrid','bayern':'bayernmunich','dortmund':'borussiadortmund','sporting':'sportingcp','wolves':'wolverhamptonwanderers'}
 def crests(league):
  try:
   url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/teams?limit=100'
-  with urllib.request.urlopen(url,timeout=8) as r:d=json.load(r)
+  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=15) as r:d=json.load(r)
   out={}
   for sport in d.get('sports',[]):
    for lg in sport.get('leagues',[]):
@@ -73,19 +73,27 @@ def crests(league):
      for k in ('displayName','shortDisplayName','name','location'):
       if t.get(k):out[norm(t[k])]=u
   return out
- except Exception:return {}
+ except Exception as e:
+  print('ESPN logos',league,str(e));return {}
+def logo_for(logos,name):
+ key=norm(name); key=ALIASES.get(key,key)
+ if key in logos:return logos[key]
+ variants={key,key.removeprefix('fc'),key.removesuffix('fc'),key.removesuffix('sk')}
+ hits={v for k,v in logos.items() if k in variants or k.removesuffix('fc') in variants or k.removesuffix('sk') in variants}
+ return next(iter(hits)) if len(hits)==1 else None
 def main():
  today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0
  for folder,league,country in LEAGUES:
   try:
    rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1;logos=crests(league)
    rows=sorted({(r['date'],r['home'],r['away']):r for r in rows if r.get('date') and r.get('home') and r.get('away')}.values(),key=lambda r:r['date'])
-   for r in fixtures:
+   for r in fixtures + [dict(r,finished=True) for r in rows if str(today-dt.timedelta(days=1))<=r['date']<=str(today) and None not in pair(r,'goals')]:
     if not r.get('date') or not r.get('home') or not r.get('away'):continue
     if not str(today-dt.timedelta(days=1))<=r['date']<=str(today+dt.timedelta(days=14)):continue
-    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};m.update({k+'_crest':logos.get(norm(m[k])) or logos.get(ALIASES.get(norm(m[k]),'')) for k in ('home','away')});m['form']={m['home']:history(rows,m,m['home']),m['away']:history(rows,m,m['away'])};m['h2h']=history(rows,m);matches.append(m)
+    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['status']='finished' if r.get('finished') else 'scheduled';m['score']=list(pair(r,'goals')) if r.get('finished') else None;m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};m.update({k+'_crest':logo_for(logos,m[k]) or next((o.get(k+'_crest') for o in old.get('matches',[]) if o.get(k)==m[k] and o.get(k+'_crest')),None) for k in ('home','away')});m['form']={m['home']:history(rows,m,m['home']),m['away']:history(rows,m,m['away'])};m['h2h']=history(rows,m);matches.append(m)
   except Exception as e:
    errors.append(folder+': '+str(e));matches.extend(m for m in old.get('matches',[]) if m['league']==league)
  if not success:raise RuntimeError('No source available; previous data retained')
+ print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
  result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in matches}.values()),'errors':errors,'performance':{'message':'Model wstępny, brak zweryfikowanej kalibracji i automatycznego rozliczania.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
 if __name__=='__main__':main()
