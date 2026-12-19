@@ -62,7 +62,7 @@ def history(rows,m,team=None):
  return out[-20:][::-1]
 ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
 def norm(v):
- return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower()).encode('ascii','ignore').decode())
+ return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
 ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan','eyupspor':'eyupspor','konyaspor':'konyaspor','athleticbilbao':'athleticclub','atleticomadrid':'atleticomadrid','bayern':'bayernmunich','dortmund':'borussiadortmund','sporting':'sportingcp','wolves':'wolverhamptonwanderers'}
 def crests(league):
  try:
@@ -91,7 +91,13 @@ def espn_json(league,path):
  url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/'+path
  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:return json.load(r)
 def teamkeys(t):
- return {ALIASES.get(norm(t[k]),norm(t[k])) for k in ('displayName','shortDisplayName','name','location','abbreviation') if t.get(k)}
+ return set().union(*(namekeys(t[k]) for k in ('displayName','shortDisplayName','name','location') if t.get(k)))
+def namekeys(v):
+ k=norm(v);k=ALIASES.get(k,k)
+ out={k}
+ for suffix in ('footballclub','futbolkulubu','sporclub','fc','sk','fk','cf','sc'):
+  if k.endswith(suffix) and len(k)-len(suffix)>=4:out.add(k[:-len(suffix)])
+ return out
 def enrich(matches,league,today,archive):
  from zoneinfo import ZoneInfo
  zone=ZoneInfo('Europe/Warsaw')
@@ -102,32 +108,43 @@ def enrich(matches,league,today,archive):
   print('ESPN scoreboard',league,e);return
  for m in matches:
   if m['league']!=league:continue
-  h=ALIASES.get(norm(m['home']),norm(m['home']));a=ALIASES.get(norm(m['away']),norm(m['away']))
+  h=namekeys(m['home']);a=namekeys(m['away'])
   candidates=[]
   for ev in events:
    try:
     c=ev['competitions'][0];teams={x['homeAway']:x for x in c['competitors']};kick=dt.datetime.fromisoformat(ev['date'].replace('Z','+00:00'))
-    if h in teamkeys(teams['home']['team']) and a in teamkeys(teams['away']['team']) and abs((kick.date()-dt.date.fromisoformat(m['date'])).days)<=1:candidates.append((ev,c,teams,kick))
+    if h & teamkeys(teams['home']['team']) and a & teamkeys(teams['away']['team']) and abs((kick.astimezone(zone).date()-dt.date.fromisoformat(m['date'])).days)<=1:candidates.append((ev,c,teams,kick))
    except (KeyError,ValueError,IndexError,TypeError):continue
-  if len(candidates)!=1:continue
-  ev,c,teams,kick=candidates[0];m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']='ESPN';status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state
+  if len(candidates)!=1:
+   print('ESPN match unresolved',league,m['date'],m['home'],m['away'],len(candidates));continue
+  ev,c,teams,kick=candidates[0];m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']='ESPN';status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state;m['status_detail']=status.get('name','')
   if status.get('completed') and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN'):
    try:
     score=[int(teams[k]['score']) for k in ('home','away')];m['status']='finished';m['score']=score
     if m['id'] in archive and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL'):archive[m['id']]['actual']['goals']=sum(score)
    except (KeyError,ValueError,TypeError):pass
-  if abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>86400:continue
+  if abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>172800:continue
   try:
    d=espn_json(league,'summary?event='+str(int(ev['id'])))
-   officials=d.get('gameInfo',{}).get('officials',[]);m['officials']=[str(o.get('displayName') or o.get('fullName') or '') for o in officials if isinstance(o,dict) and (o.get('displayName') or o.get('fullName'))]
+   officials=d.get('gameInfo',{}).get('officials') or c.get('officials') or [];m['officials']=[str(o.get('displayName') or o.get('fullName') or '') for o in officials if isinstance(o,dict) and (o.get('displayName') or o.get('fullName'))]
    lineups=[]
    for roster in d.get('rosters',[]):
-    starters=[str(x.get('athlete',{}).get('displayName')) for x in roster.get('roster',[]) if x.get('starter') is True and x.get('athlete',{}).get('displayName')]
+    starters=[str(x.get('athlete',{}).get('displayName')) for x in roster.get('roster',[]) if (x.get('starter') is True or x.get('isStarter') is True) and x.get('athlete',{}).get('displayName')]
     if len(starters)==11:lineups.append({'team':roster.get('team',{}).get('displayName',''), 'players':starters,'formation':roster.get('formation','')})
    m['lineups']=lineups
+   if m['status']=='finished' and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL') and m['id'] in archive:
+    totals=[]
+    for team in d.get('boxscore',{}).get('teams',[]):
+     for stat in team.get('statistics',[]):
+      if stat.get('name') in ('wonCorners','cornerKicks','corners'):
+       try:totals.append(int(stat.get('displayValue')))
+       except (ValueError,TypeError):pass
+       break
+    if len(totals)==2 and min(totals)>=0:archive[m['id']]['actual']['corners']=sum(totals)
   except Exception as e:print('ESPN summary',league,e)
 def main():
- today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
+ from zoneinfo import ZoneInfo
+ today=dt.datetime.now(ZoneInfo('Europe/Warsaw')).date();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
  for folder,league,country in LEAGUES:
   try:
    rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1;logos=crests(league)
