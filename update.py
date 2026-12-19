@@ -98,14 +98,39 @@ def namekeys(v):
  for suffix in ('footballclub','futbolkulubu','sporclub','fc','sk','fk','cf','sc'):
   if k.endswith(suffix) and len(k)-len(suffix)>=4:out.add(k[:-len(suffix)])
  return out
+def scoreboard_events(league,today):
+ # Avoid the optional limit parameter and isolate failures by calendar day.
+ events={};ok=0
+ for offset in range(-2,3):
+  day=(today+dt.timedelta(days=offset)).strftime('%Y%m%d')
+  try:
+   data=espn_json(league,'scoreboard?dates='+day)
+   if not isinstance(data.get('events'),list):raise ValueError('missing events array')
+   ok+=1
+   for ev in data['events']:
+    if ev.get('id'):events[str(ev['id'])]=ev
+  except Exception as e:print('ESPN daily',league,day,str(e))
+ print('ESPN days',league,ok,'/ 5')
+ return list(events.values())
+
+def retain_verified(matches,old):
+ previous={m['id']:m for m in old.get('matches',[])}
+ for m in matches:
+  o=previous.get(m['id'],{})
+  for key in ('home_crest','away_crest','lineups','officials'):
+   if not m.get(key) and o.get(key):m[key]=o[key]
+  # Never reuse a live status or an unverified scheduled kickoff.
+  if o.get('status')=='finished' and o.get('score') is not None and m.get('status')!='finished':
+   m['status']='finished';m['score']=o['score']
+   for key in ('kickoff','time','local_date','extra_source','status_detail'):
+    if o.get(key):m[key]=o[key]
+   m['live_state']='post'
+
 def enrich(matches,league,today,archive):
  from zoneinfo import ZoneInfo
  zone=ZoneInfo('Europe/Warsaw')
- try:
-  dates=(today-dt.timedelta(days=2)).strftime('%Y%m%d')+'-'+(today+dt.timedelta(days=2)).strftime('%Y%m%d')
-  events=espn_json(league,'scoreboard?limit=200&dates='+dates).get('events',[])
- except Exception as e:
-  print('ESPN scoreboard',league,e);return
+ events=scoreboard_events(league,today)
+ print('ESPN scoreboard',league,'events:',len(events))
  for m in matches:
   if m['league']!=league:continue
   h=namekeys(m['home']);a=namekeys(m['away'])
@@ -117,7 +142,11 @@ def enrich(matches,league,today,archive):
    except (KeyError,ValueError,IndexError,TypeError):continue
   if len(candidates)!=1:
    print('ESPN match unresolved',league,m['date'],m['home'],m['away'],len(candidates));continue
-  ev,c,teams,kick=candidates[0];m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']='ESPN';status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state;m['status_detail']=status.get('name','')
+  ev,c,teams,kick=candidates[0]
+  for side in ('home','away'):
+   t=teams[side]['team'];logo=t.get('logo') or next((x.get('href') for x in t.get('logos',[]) if x.get('href')),None)
+   if isinstance(logo,str) and logo.startswith('https://'):m[side+'_crest']=logo
+  m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']='ESPN';status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state;m['status_detail']=status.get('name','')
   if status.get('completed') and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN'):
    try:
     score=[int(teams[k]['score']) for k in ('home','away')];m['status']='finished';m['score']=score
@@ -171,6 +200,7 @@ def main():
  for _,league,_ in LEAGUES:
   try:enrich(matches,league,today,archive)
   except Exception as e:print('ESPN enrichment',league,e)
+ retain_verified(matches,old)
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
  result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
