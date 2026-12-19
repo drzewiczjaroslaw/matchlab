@@ -34,13 +34,19 @@ def predict(rows,m,n,k):
    if r['date']>=m['date'] or team not in (r['home'],r['away']):continue
    x,y=pair(r,k)
    if None in (x,y):continue
-   vals.append((x,y) if r['home']==team else (y,x))
+   vals.append(((x,y) if r['home']==team else (y,x),r['home']==team))
   hist.append(vals[-n:])
  if min(map(len,hist))<5:return None
- def avg(v,i):return sum((j+1)*x[i] for j,x in enumerate(v))/sum(range(1,len(v)+1))
- hm=(avg(hist[0],0)+avg(hist[1],1))/2;am=(avg(hist[1],0)+avg(hist[0],1))/2
+ def avg(v,i,home):
+  weights=[(j+1)*(1.5 if x[1]==home else 1) for j,x in enumerate(v)]
+  return sum(w*x[0][i] for w,x in zip(weights,v))/sum(weights)
+ hm=(avg(hist[0],0,True)+avg(hist[1],1,False))/2;am=(avg(hist[1],0,False)+avg(hist[0],1,True))/2
+ direct=[pair(r,k) if r['home']==h else pair(r,k)[::-1] for r in rows if r['date']<m['date'] and {r['home'],r['away']}=={h,a}]
+ direct=[x for x in direct if None not in x][-5:]
+ if len(direct)>=3:
+  hm=.93*hm+.07*statistics.mean(x[0] for x in direct);am=.93*am+.07*statistics.mean(x[1] for x in direct)
  mean=hm if k.endswith('_home') else am if k.endswith('_away') else hm+am
- vals=[sum(x) for v in hist for x in v] if not k.endswith(('_home','_away')) else [x[0] for x in hist[0 if k.endswith('_home') else 1]]
+ vals=[sum(x[0]) for v in hist for x in v] if not k.endswith(('_home','_away')) else [x[0][0] for x in hist[0 if k.endswith('_home') else 1]]
  dist=distribution(mean,statistics.variance(vals));lines=[]
  for i in range(0,20 if k.startswith('corners') else 8):
   p=round(100*min(1,sum(dist[:i+1])));lines.extend([dict(side='Under',line=i+.5,p=p),dict(side='Over',line=i+.5,p=100-p)])
@@ -82,18 +88,31 @@ def logo_for(logos,name):
  hits={v for k,v in logos.items() if k in variants or k.removesuffix('fc') in variants or k.removesuffix('sk') in variants}
  return next(iter(hits)) if len(hits)==1 else None
 def main():
- today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0
+ today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
  for folder,league,country in LEAGUES:
   try:
    rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1;logos=crests(league)
    rows=sorted({(r['date'],r['home'],r['away']):r for r in rows if r.get('date') and r.get('home') and r.get('away')}.values(),key=lambda r:r['date'])
+   for r in rows:
+    mid=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]
+    if mid in archive and None not in pair(r,'goals'):
+     for market in ('corners','goals'):
+      x=pair(r,market)
+      if None not in x:archive[mid]['actual'][market]=sum(x)
    for r in fixtures + [dict(r,finished=True) for r in rows if str(today-dt.timedelta(days=1))<=r['date']<=str(today) and None not in pair(r,'goals')]:
     if not r.get('date') or not r.get('home') or not r.get('away'):continue
     if not str(today-dt.timedelta(days=1))<=r['date']<=str(today+dt.timedelta(days=14)):continue
     m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['status']='finished' if r.get('finished') else 'scheduled';m['score']=list(pair(r,'goals')) if r.get('finished') else None;m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};m.update({k+'_crest':logo_for(logos,m[k]) or next((o.get(k+'_crest') for o in old.get('matches',[]) if o.get(k)==m[k] and o.get(k+'_crest')),None) for k in ('home','away')});m['form']={m['home']:history(rows,m,m['home']),m['away']:history(rows,m,m['away'])};m['h2h']=history(rows,m);matches.append(m)
+    # Conservative cutoff: only archive future calendar dates, avoiding unknown source timezone.
+    if m['status']=='scheduled' and m['date']>str(today) and m['id'] not in archive:
+     selected={}
+     for market,lo,hi in [('corners',5.5,13.5),('goals',.5,4.5)]:
+      q=m['predictions']['10'].get(market)
+      if q:selected[market]=[x for side in ('Under','Over') for x in sorted((x for x in q['lines'] if x['side']==side and lo<=x['line']<=hi),key=lambda x:-x['p'])[:2]]
+     if selected:archive[m['id']]={'date':m['date'],'league':league,'at':now.isoformat(),'picks':selected,'actual':{}}
   except Exception as e:
    errors.append(folder+': '+str(e));matches.extend(m for m in old.get('matches',[]) if m['league']==league)
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
- result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in matches}.values()),'errors':errors,'performance':{'message':'Model wstępny, brak zweryfikowanej kalibracji i automatycznego rozliczania.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
+ result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in matches}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
 if __name__=='__main__':main()
