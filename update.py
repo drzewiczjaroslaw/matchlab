@@ -1,8 +1,8 @@
-import csv,io,json,math,datetime as dt,hashlib,urllib.request,os,statistics
+import re,unicodedata,csv,io,json,math,datetime as dt,hashlib,urllib.request,os,statistics
 from pathlib import Path
 ROOT=Path(__file__).parent
 BASE='https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data/'
-LEAGUES=[('ENG_1_premier-league','Premier League','Anglia'),('ESP_1_la-liga','La Liga','Hiszpania'),('GER_1_bundesliga','Bundesliga','Niemcy'),('ITA_1_serie-a','Serie A','Włochy'),('FRA_1_ligue-1','Ligue 1','Francja'),('POR_1_primeira-liga','Primeira Liga','Portugalia'),('NED_1_eredivisie','Eredivisie','Holandia'),('POL_1_ekstraklasa','Ekstraklasa','Polska'),('BEL_1_pro-league','Pro League','Belgia'),('TUR_1_super-lig','Süper Lig','Turcja'),('UEFA_1_champions-league','Liga Mistrzów','Europa'),('UEFA_2_europa-league','Liga Europy','Europa'),('UEFA_3_conference-league','Liga Konferencji','Europa')]
+LEAGUES=[('ENG_1_premier-league','Premier League','Anglia'),('ESP_1_la-liga','La Liga','Hiszpania'),('GER_1_bundesliga','Bundesliga','Niemcy'),('ITA_1_serie-a','Serie A','Włochy'),('FRA_1_ligue-1','Ligue 1','Francja'),('POR_1_primeira-liga','Primeira Liga','Portugalia'),('NED_1_eredivisie','Eredivisie','Holandia'),('POL_1_ekstraklasa','Ekstraklasa','Polska'),('BEL_1_pro-league','Pro League','Belgia'),('TUR_1_super-lig','Süper Lig','Turcja'),('UEFA_1_champions-league','Liga Mistrzów','Europa'),('UEFA_1_europa-league','Liga Europy','Europa'),('UEFA_1_conference-league','Liga Konferencji','Europa')]
 def fetch(folder,kind,season):
  with urllib.request.urlopen(BASE+folder+'/'+kind+'_'+season+'.csv',timeout=20) as r:return list(csv.DictReader(io.StringIO(r.read().decode('utf-8-sig'))))
 def num(r,k):
@@ -45,16 +45,45 @@ def predict(rows,m,n,k):
  for i in range(0,20 if k.startswith('corners') else 8):
   p=round(100*min(1,sum(dist[:i+1])));lines.extend([dict(side='Under',line=i+.5,p=p),dict(side='Over',line=i+.5,p=100-p)])
  return dict(mean=round(mean,1),reliability='średnia' if min(map(len,hist))>=10 else 'niska',lines=lines)
+def history(rows,m,team=None):
+ out=[]
+ for r in rows:
+  if r['date']>=m['date']:continue
+  if team and team not in (r['home'],r['away']):continue
+  if not team and {r['home'],r['away']}!={m['home'],m['away']}:continue
+  a,b=pair(r,'goals');c,d=pair(r,'corners')
+  out.append(dict(date=r['date'],home=r['home'],away=r['away'],goals=f'{a}:{b}' if None not in (a,b) else 'brak',corners=f'{c}:{d}' if None not in (c,d) else 'brak'))
+ return out[-20:][::-1]
+ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
+def norm(v):
+ return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower()).encode('ascii','ignore').decode())
+ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan'}
+def crests(league):
+ try:
+  url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/teams?limit=100'
+  with urllib.request.urlopen(url,timeout=8) as r:d=json.load(r)
+  out={}
+  for sport in d.get('sports',[]):
+   for lg in sport.get('leagues',[]):
+    for item in lg.get('teams',[]):
+     t=item['team'];logos=t.get('logos',[])
+     if not logos:continue
+     u=logos[0].get('href','')
+     if not u.startswith('https://'):continue
+     for k in ('displayName','shortDisplayName','name','location'):
+      if t.get(k):out[norm(t[k])]=u
+  return out
+ except Exception:return {}
 def main():
  today=dt.date.today();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0
  for folder,league,country in LEAGUES:
   try:
-   rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1
+   rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1;logos=crests(league)
    rows=sorted({(r['date'],r['home'],r['away']):r for r in rows if r.get('date') and r.get('home') and r.get('away')}.values(),key=lambda r:r['date'])
    for r in fixtures:
     if not r.get('date') or not r.get('home') or not r.get('away'):continue
     if not str(today-dt.timedelta(days=1))<=r['date']<=str(today+dt.timedelta(days=14)):continue
-    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};matches.append(m)
+    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};m.update({k+'_crest':logos.get(norm(m[k])) or logos.get(ALIASES.get(norm(m[k]),'')) for k in ('home','away')});m['form']={m['home']:history(rows,m,m['home']),m['away']:history(rows,m,m['away'])};m['h2h']=history(rows,m);matches.append(m)
   except Exception as e:
    errors.append(folder+': '+str(e));matches.extend(m for m in old.get('matches',[]) if m['league']==league)
  if not success:raise RuntimeError('No source available; previous data retained')
