@@ -61,6 +61,30 @@ def history(rows,m,team=None):
   out.append(dict(date=r['date'],home=r['home'],away=r['away'],goals=f'{a}:{b}' if None not in (a,b) else 'brak',corners=f'{c}:{d}' if None not in (c,d) else 'brak'))
  return out[-20:][::-1]
 ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
+INTERNATIONAL={'Mistrzostwa Świata':'fifa.world','Klubowe Mistrzostwa Świata':'fifa.cwc','Eliminacje MŚ UEFA':'fifa.worldq.uefa','Eliminacje MŚ CONMEBOL':'fifa.worldq.conmebol','Eliminacje MŚ AFC':'fifa.worldq.afc','Eliminacje MŚ CAF':'fifa.worldq.caf','Eliminacje MŚ CONCACAF':'fifa.worldq.concacaf','Eliminacje MŚ OFC':'fifa.worldq.ofc','Mistrzostwa Europy':'uefa.euro','Eliminacje ME':'uefa.euroq','Liga Narodów':'uefa.nations','Mecze towarzyskie':'fifa.friendly'}
+ESPN.update(INTERNATIONAL)
+def international_matches(today,old):
+ from zoneinfo import ZoneInfo
+ zone=ZoneInfo('Europe/Warsaw');out=[]
+ for league,code in INTERNATIONAL.items():
+  try:
+   dates=(today-dt.timedelta(days=1)).strftime('%Y%m%d')+'-'+(today+dt.timedelta(days=14)).strftime('%Y%m%d')
+   events=espn_json(league,'scoreboard?dates='+dates).get('events',[])
+   for ev in events:
+    try:
+     c=ev['competitions'][0];teams={x['homeAway']:x for x in c['competitors']};kick=dt.datetime.fromisoformat(ev['date'].replace('Z','+00:00'));local=kick.astimezone(zone);status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');finished=status.get('completed') and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN')
+     m={'id':'intl-'+code+'-'+str(ev['id']),'league':league,'country':'Europa' if code.startswith('uefa.') else 'Świat','date':local.date().isoformat(),'local_date':local.date().isoformat(),'time':local.strftime('%H:%M'),'kickoff':kick.isoformat(),'status':'finished' if finished else 'scheduled','live_state':state,'status_detail':status.get('name',''),'predictions':{},'form':{},'h2h':[],'extra_source':'ESPN','score':None}
+     for k in ('home','away'):
+      t=teams[k]['team'];m[k]=t.get('displayName') or t['name'];m[k+'_crest']=t.get('logo') or next((x.get('href') for x in t.get('logos',[]) if x.get('href')),None)
+     if finished or state=='in':
+      try:m['score']=[int(teams[k]['score']) for k in ('home','away')]
+      except (KeyError,ValueError,TypeError):pass
+     out.append(m)
+    except (KeyError,ValueError,TypeError,IndexError) as e:print('International event',league,e)
+  except Exception as e:
+   print('International scoreboard',league,e)
+   out.extend(dict(m,live_state=None) for m in old.get('matches',[]) if m.get('league')==league and str(today-dt.timedelta(days=1))<=m.get('date','')<=str(today+dt.timedelta(days=14)))
+ return out
 def norm(v):
  return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
 ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan','eyupspor':'eyupspor','konyaspor':'konyaspor','athleticbilbao':'athleticclub','atleticomadrid':'atleticomadrid','bayern':'bayernmunich','dortmund':'borussiadortmund','sporting':'sportingcp','wolves':'wolverhamptonwanderers'}
@@ -248,18 +272,19 @@ def main():
   try:enrich(matches,league,today,archive)
   except Exception as e:print('ESPN enrichment',league,e)
  retain_verified(matches,old)
+ matches.extend(international_matches(today,old))
  for m in matches:
   if m.get('status_detail') in ('STATUS_FINAL_AET','STATUS_FINAL_PEN') and m['id'] in archive:
    archive[m['id']]['actual']={}
   if m['status']=='finished' and m.get('actual_corners') is not None and m['id'] in archive and m.get('status_detail') not in ('STATUS_FINAL_AET','STATUS_FINAL_PEN'):
    archive[m['id']]['actual']['corners']=sum(m['actual_corners'])
-  if m['status']=='scheduled' and m.get('live_state')=='pre' and m.get('kickoff') and m['id'] not in archive and dt.datetime.fromisoformat(m['kickoff'])>now:
+  if m.get('predictions') and m['status']=='scheduled' and m.get('live_state')=='pre' and m.get('kickoff') and m['id'] not in archive and dt.datetime.fromisoformat(m['kickoff'])>now:
    selected={}
    for market,lo,hi in [('corners',5.5,13.5),('goals',.5,4.5)]:
     q=m['predictions']['10'].get(market)
     if q:selected[market]=[x for side in ('Under','Over') for x in sorted((x for x in q['lines'] if x['side']==side and lo<=x['line']<=hi),key=lambda x:-x['p'])[:2]]
    if selected:archive[m['id']]={'date':m['date'],'league':m['league'],'at':now.isoformat(),'picks':selected,'actual':{}}
-  if m['status']=='scheduled' and not any(o['id']==m['id'] and o['status']=='finished' for o in matches) and ((m.get('kickoff') and m.get('live_state')=='pre' and dt.datetime.fromisoformat(m['kickoff'])>dt.datetime.now(dt.timezone.utc)) or (not m.get('kickoff') and m['date']>str(today))):
+  if m.get('predictions') and m['status']=='scheduled' and not any(o['id']==m['id'] and o['status']=='finished' for o in matches) and ((m.get('kickoff') and m.get('live_state')=='pre' and dt.datetime.fromisoformat(m['kickoff'])>dt.datetime.now(dt.timezone.utc)) or (not m.get('kickoff') and m['date']>str(today))):
    entry=archive.setdefault(m['id'],{'date':m['date'],'league':m['league'],'at':now.isoformat(),'picks':{},'actual':{}})
    if 'proposals' not in entry:
     pp={k:proposal_lines(m['predictions']['10'].get(k),k) for k in MARKETS}
