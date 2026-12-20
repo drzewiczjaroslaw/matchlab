@@ -63,13 +63,55 @@ def history(rows,m,team=None):
 ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
 INTERNATIONAL={'Mistrzostwa Świata':'fifa.world','Klubowe Mistrzostwa Świata':'fifa.cwc','Eliminacje MŚ UEFA':'fifa.worldq.uefa','Eliminacje MŚ CONMEBOL':'fifa.worldq.conmebol','Eliminacje MŚ AFC':'fifa.worldq.afc','Eliminacje MŚ CAF':'fifa.worldq.caf','Eliminacje MŚ CONCACAF':'fifa.worldq.concacaf','Eliminacje MŚ OFC':'fifa.worldq.ofc','Mistrzostwa Europy':'uefa.euro','Eliminacje ME':'uefa.euroq','Liga Narodów':'uefa.nations','Mecze towarzyskie':'fifa.friendly'}
 ESPN.update(INTERNATIONAL)
+def intl_row(ev):
+ c=ev['competitions'][0];status=c.get('status',ev.get('status',{})).get('type',{})
+ if status.get('name') not in ('STATUS_FULL_TIME','STATUS_FINAL'):return None
+ teams={x['homeAway']:x for x in c['competitors']};r={'date':ev['date'][:10]}
+ for k in ('home','away'):
+  t=teams[k];r[k]=t['team'].get('displayName') or t['team']['name'];r['ft_'+k]=int(t['score'])
+  periods=t.get('linescores',[])
+  if periods:
+   try:r['ht_'+k]=int(periods[0]['value'])
+   except (KeyError,ValueError,TypeError):pass
+ return r
+
+def intl_corners(league,event,teams):
+ d=espn_json(league,'summary?event='+str(event));out={}
+ for t in d.get('boxscore',{}).get('teams',[]):
+  side=next((k for k in ('home','away') if str(teams[k]['team']['id'])==str(t.get('team',{}).get('id'))),None)
+  if side:
+   for st in t.get('statistics',[]):
+    if st.get('name') in ('wonCorners','cornerKicks','corners'):
+     try:out[side]=int(st['displayValue'])
+     except (KeyError,ValueError,TypeError):pass
+ return out if len(out)==2 and min(out.values())>=0 else {}
+
 def international_matches(today,old):
  from zoneinfo import ZoneInfo
- zone=ZoneInfo('Europe/Warsaw');out=[]
+ zone=ZoneInfo('Europe/Warsaw');out=[];hist={};cache=old.get('intl_history',{});budget=60
  for league,code in INTERNATIONAL.items():
   try:
    dates=(today-dt.timedelta(days=1)).strftime('%Y%m%d')+'-'+(today+dt.timedelta(days=14)).strftime('%Y%m%d')
    events=espn_json(league,'scoreboard?dates='+dates).get('events',[])
+   if events:
+    # Cache historical scoreboards for seven days; only fetch corner summaries for relevant teams.
+    entry=cache.get(league,{})
+    if entry.get('date','')<str(today-dt.timedelta(days=7)):
+     try:
+      past=espn_json(league,'scoreboard?limit=1000&dates='+(today-dt.timedelta(days=730)).strftime('%Y%m%d')+'-'+(today-dt.timedelta(days=1)).strftime('%Y%m%d')).get('events',[])
+      rr=[];previous={x.get('event'):x for x in entry.get('rows',[])}
+      for e in past:
+       try:
+        r=intl_row(e)
+        if r:
+         r['event']=str(e['id']);r['team_ids']={x['homeAway']:str(x['team']['id']) for x in e['competitions'][0]['competitors']}
+         for k in ('home_corners','away_corners'):
+          if k in previous.get(r['event'],{}):r[k]=previous[r['event']][k]
+         rr.append(r)
+       except (KeyError,ValueError,TypeError,IndexError):pass
+      entry={'date':str(today),'rows':rr};cache[league]=entry
+     except Exception as e:print('International history',league,e)
+    hist[league]=entry.get('rows',[])
    for ev in events:
     try:
      c=ev['competitions'][0];teams={x['homeAway']:x for x in c['competitors']};kick=dt.datetime.fromisoformat(ev['date'].replace('Z','+00:00'));local=kick.astimezone(zone);status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');finished=status.get('completed') and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN')
@@ -79,11 +121,34 @@ def international_matches(today,old):
      if finished or state=='in':
       try:m['score']=[int(teams[k]['score']) for k in ('home','away')]
       except (KeyError,ValueError,TypeError):pass
+     if finished and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL'):
+      try:
+       rr=intl_row(ev);cc=intl_corners(league,ev['id'],teams)
+       if cc:m['actual_corners']=[cc['home'],cc['away']]
+       if rr and None not in pair(rr,'goals_1h'):m['actual_periods']={k:list(pair(rr,k)) for k in ('goals_1h','goals_2h') if None not in pair(rr,k)}
+      except Exception as e:print('International result',league,e)
      out.append(m)
     except (KeyError,ValueError,TypeError,IndexError) as e:print('International event',league,e)
   except Exception as e:
    print('International scoreboard',league,e)
    out.extend(dict(m,live_state=None) for m in old.get('matches',[]) if m.get('league')==league and str(today-dt.timedelta(days=1))<=m.get('date','')<=str(today+dt.timedelta(days=14)))
+ for m in out:
+  league=m['league'];club=league=='Klubowe Mistrzostwa Świata';rows={}
+  for lg,rr in cache.items():
+   if (lg=='Klubowe Mistrzostwa Świata')!=club:continue
+   for r in rr.get('rows',[]):rows[(r['date'],r['home'],r['away'])]=(lg,r)
+  relevant=sorted(rows.values(),key=lambda x:x[1]['date'])
+  for team in (m['home'],m['away']):
+   for lg,r in reversed([x for x in relevant if team in (x[1]['home'],x[1]['away']) and x[1]['date']<m['date']][-20:]):
+    if budget<=0:break
+    if 'home_corners' in r:continue
+    budget-=1
+    try:
+     cc=intl_corners(lg,r['event'],{k:{'team':{'id':v}} for k,v in r['team_ids'].items()})
+     if cc:r.update(home_corners=cc['home'],away_corners=cc['away'])
+    except Exception as e:print('International corners',lg,e)
+  rr=[r for lg,r in relevant];m['predictions']={str(n):{k:predict(rr,m,n,k) for k in (*MARKETS,'corners_home','corners_away','goals_home','goals_away')} for n in (5,10,15,20)};m['form']={t:history(rr,m,t) for t in (m['home'],m['away'])};m['h2h']=history(rr,m)
+ old['intl_history']=cache
  return out
 def norm(v):
  return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
@@ -274,6 +339,9 @@ def main():
  retain_verified(matches,old)
  matches.extend(international_matches(today,old))
  for m in matches:
+  if m['id'].startswith('intl-') and m['id'] in archive and m['status']=='finished' and m.get('status_detail') in ('STATUS_FULL_TIME','STATUS_FINAL'):
+   for k,v in {'goals':m.get('score'),'corners':m.get('actual_corners'),**m.get('actual_periods',{})}.items():
+    if isinstance(v,list) and len(v)==2 and all(isinstance(x,int) for x in v):archive[m['id']]['actual'][k]=sum(v)
   if m.get('status_detail') in ('STATUS_FINAL_AET','STATUS_FINAL_PEN') and m['id'] in archive:
    archive[m['id']]['actual']={}
   if m['status']=='finished' and m.get('actual_corners') is not None and m['id'] in archive and m.get('status_detail') not in ('STATUS_FINAL_AET','STATUS_FINAL_PEN'):
@@ -288,10 +356,10 @@ def main():
    entry=archive.setdefault(m['id'],{'date':m['date'],'league':m['league'],'at':now.isoformat(),'picks':{},'actual':{}})
    if 'proposals' not in entry:
     pp={k:proposal_lines(m['predictions']['10'].get(k),k) for k in MARKETS}
-    entry['proposals']={k:v for k,v in pp.items() if v}
+    entry['proposals']={k:[dict(p,p=next((l['p'] for l in m['predictions']['10'][k]['lines'] if l['side']==p['side'] and l['line']==p['line']),None)) for p in v] for k,v in pp.items() if v}
     entry['proposal_at']=dt.datetime.now(dt.timezone.utc).isoformat()
     entry['proposal_means']={k:m['predictions']['10'][k]['mean'] for k in entry['proposals']}
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
- result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
+ result={'intl_history':old.get('intl_history',{}),'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
 if __name__=='__main__':main()
