@@ -50,7 +50,7 @@ def predict(rows,m,n,k):
  dist=distribution(mean,statistics.variance(vals));lines=[]
  for i in range(0,20 if k.startswith('corners') else 8):
   p=round(100*min(1,sum(dist[:i+1])));lines.extend([dict(side='Under',line=i+.5,p=p),dict(side='Over',line=i+.5,p=100-p)])
- return dict(mean=round(mean,1),reliability='średnia' if min(map(len,hist))>=10 else 'niska',lines=lines)
+ return dict(mean=round(mean,1),reliability='wysoka' if min(map(len,hist))>=10 and min(map(len,hist))==n else 'średnia' if min(map(len,hist))>=8 else 'niska',lines=lines)
 def history(rows,m,team=None):
  out=[]
  for r in rows:
@@ -143,7 +143,7 @@ def retain_verified(matches,old):
  previous={m['id']:m for m in old.get('matches',[])}
  for m in matches:
   o=previous.get(m['id'],{})
-  for key in ('home_crest','away_crest','lineups','officials','actual_corners'):
+  for key in ('home_crest','away_crest','lineups','officials','actual_corners','actual_periods'):
    if not m.get(key) and o.get(key):m[key]=o[key]
   # Never reuse a live status or an unverified scheduled kickoff.
   if o.get('status')=='finished' and o.get('score') is not None and m.get('status')!='finished':
@@ -211,6 +211,13 @@ def enrich(matches,league,today,archive):
      if m['id'] in archive:archive[m['id']]['actual']['corners']=sum(totals.values())
   except Exception as e:print('ESPN summary',league,e)
  print('ESPN matched',league,matched,'unmatched',unmatched)
+MARKETS=('corners','goals','corners_1h','corners_2h','goals_1h','goals_2h')
+def proposal_lines(q,k):
+ if not q:return []
+ d=(1.5 if k.endswith('h') else 2.5) if k.startswith('corners') else 1
+ lo=math.floor(q['mean']-d-.5+1e-8)+.5
+ hi=math.ceil(q['mean']+d-.5-1e-8)+.5
+ return ([dict(side='Over',line=lo)] if lo>=.5 else [])+[dict(side='Under',line=hi)]
 def main():
  from zoneinfo import ZoneInfo
  today=dt.datetime.now(ZoneInfo('Europe/Warsaw')).date();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
@@ -221,13 +228,13 @@ def main():
    for r in rows:
     mid=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]
     if mid in archive and None not in pair(r,'goals'):
-     for market in ('corners','goals'):
+     for market in MARKETS:
       x=pair(r,market)
       if None not in x:archive[mid]['actual'][market]=sum(x)
    for r in fixtures + [dict(r,finished=True) for r in rows if str(today-dt.timedelta(days=1))<=r['date']<=str(today) and None not in pair(r,'goals')]:
     if not r.get('date') or not r.get('home') or not r.get('away'):continue
     if not str(today-dt.timedelta(days=1))<=r['date']<=str(today+dt.timedelta(days=14)):continue
-    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['status']='finished' if r.get('finished') else 'scheduled';m['score']=list(pair(r,'goals')) if r.get('finished') else None;m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};m.update({k+'_crest':logo_for(logos,m[k]) or next((o.get(k+'_crest') for o in old.get('matches',[]) if o.get(k)==m[k] and o.get(k+'_crest')),None) for k in ('home','away')});m['actual_corners']=list(pair(r,'corners')) if r.get('finished') and None not in pair(r,'corners') else None;m['form']={m['home']:history(rows,m,m['home']),m['away']:history(rows,m,m['away'])};m['h2h']=history(rows,m);matches.append(m)
+    m={k:r.get(k,'') for k in ('date','time','home','away')};m.update(league=league,country=country,id=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]);m['status']='finished' if r.get('finished') else 'scheduled';m['score']=list(pair(r,'goals')) if r.get('finished') else None;m['predictions']={str(n):{k:predict(rows,m,n,k) for k in ('corners','goals','corners_home','corners_away','corners_1h','corners_2h','goals_home','goals_away','goals_1h','goals_2h')} for n in (5,10,15,20)};m.update({k+'_crest':logo_for(logos,m[k]) or next((o.get(k+'_crest') for o in old.get('matches',[]) if o.get(k)==m[k] and o.get(k+'_crest')),None) for k in ('home','away')});m['actual_corners']=list(pair(r,'corners')) if r.get('finished') and None not in pair(r,'corners') else None;m['actual_periods']={k:list(pair(r,k)) for k in MARKETS if k.endswith('h') and r.get('finished') and None not in pair(r,k)};m['form']={m['home']:history(rows,m,m['home']),m['away']:history(rows,m,m['away'])};m['h2h']=history(rows,m);matches.append(m)
     # Conservative cutoff: only archive future calendar dates, avoiding unknown source timezone.
     if m['status']=='scheduled' and m['date']>str(today) and m['id'] not in archive:
      selected={}
@@ -242,6 +249,8 @@ def main():
   except Exception as e:print('ESPN enrichment',league,e)
  retain_verified(matches,old)
  for m in matches:
+  if m.get('status_detail') in ('STATUS_FINAL_AET','STATUS_FINAL_PEN') and m['id'] in archive:
+   archive[m['id']]['actual']={}
   if m['status']=='finished' and m.get('actual_corners') is not None and m['id'] in archive and m.get('status_detail') not in ('STATUS_FINAL_AET','STATUS_FINAL_PEN'):
    archive[m['id']]['actual']['corners']=sum(m['actual_corners'])
   if m['status']=='scheduled' and m.get('live_state')=='pre' and m.get('kickoff') and m['id'] not in archive and dt.datetime.fromisoformat(m['kickoff'])>now:
@@ -250,6 +259,13 @@ def main():
     q=m['predictions']['10'].get(market)
     if q:selected[market]=[x for side in ('Under','Over') for x in sorted((x for x in q['lines'] if x['side']==side and lo<=x['line']<=hi),key=lambda x:-x['p'])[:2]]
    if selected:archive[m['id']]={'date':m['date'],'league':m['league'],'at':now.isoformat(),'picks':selected,'actual':{}}
+  if m['status']=='scheduled' and not any(o['id']==m['id'] and o['status']=='finished' for o in matches) and ((m.get('kickoff') and m.get('live_state')=='pre' and dt.datetime.fromisoformat(m['kickoff'])>dt.datetime.now(dt.timezone.utc)) or (not m.get('kickoff') and m['date']>str(today))):
+   entry=archive.setdefault(m['id'],{'date':m['date'],'league':m['league'],'at':now.isoformat(),'picks':{},'actual':{}})
+   if 'proposals' not in entry:
+    pp={k:proposal_lines(m['predictions']['10'].get(k),k) for k in MARKETS}
+    entry['proposals']={k:v for k,v in pp.items() if v}
+    entry['proposal_at']=dt.datetime.now(dt.timezone.utc).isoformat()
+    entry['proposal_means']={k:m['predictions']['10'][k]['mean'] for k in entry['proposals']}
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
  result={'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
