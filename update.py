@@ -1,9 +1,20 @@
-import re,unicodedata,csv,io,json,math,datetime as dt,hashlib,urllib.request,os,statistics
+import time, re,unicodedata,csv,io,json,math,datetime as dt,hashlib,urllib.request,os,statistics
 from pathlib import Path
 ROOT=Path(__file__).parent
 BASE='https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data/'
 LEAGUES=[('ENG_1_premier-league','Premier League','Anglia'),('ESP_1_la-liga','La Liga','Hiszpania'),('GER_1_bundesliga','Bundesliga','Niemcy'),('ITA_1_serie-a','Serie A','Włochy'),('FRA_1_ligue-1','Ligue 1','Francja'),('POR_1_primeira-liga','Primeira Liga','Portugalia'),('NED_1_eredivisie','Eredivisie','Holandia'),('POL_1_ekstraklasa','Ekstraklasa','Polska'),('BEL_1_pro-league','Pro League','Belgia'),('TUR_1_super-lig','Süper Lig','Turcja'),('UEFA_1_champions-league','Liga Mistrzów','Europa'),('UEFA_1_europa-league','Liga Europy','Europa'),('UEFA_1_conference-league','Liga Konferencji','Europa')]
+CACHE={}
+def cached(key,ttl,fn):
+ entry=CACHE.get(key,{})
+ if time.time()-entry.get("at",0)<ttl:return entry["value"]
+ try:
+  value=fn();CACHE[key]={"at":time.time(),"value":value};return value
+ except Exception:
+  if "value" in entry:return entry["value"]
+  raise
 def fetch(folder,kind,season):
+ return cached("csv:"+folder+kind+season,21600 if kind=="fixtures" else 3600,lambda:fetch_raw(folder,kind,season))
+def fetch_raw(folder,kind,season):
  with urllib.request.urlopen(BASE+folder+'/'+kind+'_'+season+'.csv',timeout=20) as r:return list(csv.DictReader(io.StringIO(r.read().decode('utf-8-sig'))))
 def num(r,k):
  try:
@@ -58,7 +69,7 @@ def history(rows,m,team=None):
   if team and team not in (r['home'],r['away']):continue
   if not team and {r['home'],r['away']}!={m['home'],m['away']}:continue
   a,b=pair(r,'goals');c,d=pair(r,'corners')
-  out.append(dict(date=r['date'],home=r['home'],away=r['away'],goals=f'{a}:{b}' if None not in (a,b) else 'brak',corners=f'{c}:{d}' if None not in (c,d) else 'brak'))
+  out.append(dict(date=r['date'],home=r['home'],away=r['away'],goals=f'{a}:{b}' if None not in (a,b) else 'brak',corners=f'{c}:{d}' if None not in (c,d) else 'brak',**{k:':'.join(map(str,pair(r,k))) for k in ('corners_1h','corners_2h','goals_1h','goals_2h') if None not in pair(r,k)}))
  return out[-20:][::-1]
 ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
 INTERNATIONAL={'Mistrzostwa Świata':'fifa.world','Klubowe Mistrzostwa Świata':'fifa.cwc','Eliminacje MŚ UEFA':'fifa.worldq.uefa','Eliminacje MŚ CONMEBOL':'fifa.worldq.conmebol','Eliminacje MŚ AFC':'fifa.worldq.afc','Eliminacje MŚ CAF':'fifa.worldq.caf','Eliminacje MŚ CONCACAF':'fifa.worldq.concacaf','Eliminacje MŚ OFC':'fifa.worldq.ofc','Mistrzostwa Europy':'uefa.euro','Eliminacje ME':'uefa.euroq','Liga Narodów':'uefa.nations','Mecze towarzyskie':'fifa.friendly'}
@@ -92,7 +103,7 @@ def international_matches(today,old):
  for league,code in INTERNATIONAL.items():
   try:
    dates=(today-dt.timedelta(days=1)).strftime('%Y%m%d')+'-'+(today+dt.timedelta(days=14)).strftime('%Y%m%d')
-   events=espn_json(league,'scoreboard?dates='+dates).get('events',[])
+   events=cached('intl:'+league+dates,900,lambda:espn_json(league,'scoreboard?dates='+dates)).get('events',[])
    if events:
     # Cache historical scoreboards for seven days; only fetch corner summaries for relevant teams.
     entry=cache.get(league,{})
@@ -155,6 +166,8 @@ def norm(v):
 ALIASES={'manutd':'manchesterunited','mancity':'manchestercity','spurs':'tottenhamhotspur','nottmforest':'nottinghamforest','newcastle':'newcastleunited','brighton':'brightonhovealbion','bayernmunich':'bayernmunich','psg':'parissaintgermain','inter':'intermilan','eyupspor':'eyupspor','konyaspor':'konyaspor','athleticbilbao':'athleticclub','atleticomadrid':'atleticomadrid','bayern':'bayernmunich','dortmund':'borussiadortmund','sporting':'sportingcp','wolves':'wolverhamptonwanderers'}
 ALIASES.update({'hull':'hullcity','leeds':'leedsunited','ipswich':'ipswichtown','coventry':'coventrycity','westham':'westhamunited','racingclub':'racingsantander','rracingclub':'racingsantander','realracingclub':'racingsantander','racingdesantander':'racingsantander','sevillafc':'sevilla','tottenham':'tottenhamhotspur','manunited':'manchesterunited','nottingham':'nottinghamforest','brightonandhovealbion':'brightonhovealbion'})
 def crests(league):
+ return cached("crests:"+league,604800,lambda:crests_raw(league))
+def crests_raw(league):
  try:
   url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+ESPN[league]+'/teams?limit=100'
   with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=15) as r:d=json.load(r)
@@ -219,7 +232,7 @@ def scoreboard_events(league,today):
  for offset in range(-2,16):
   day=(today+dt.timedelta(days=offset)).strftime('%Y%m%d')
   try:
-   data=espn_json(league,'scoreboard?dates='+day)
+   data=cached("score:"+league+day, 240 if offset in (-1,0) else 21600,lambda:espn_json(league,"scoreboard?dates="+day))
    if not isinstance(data.get('events'),list):raise ValueError('missing events array')
    ok+=1
    for ev in data['events']:
@@ -278,7 +291,7 @@ def enrich(matches,league,today,archive):
    except (KeyError,ValueError,TypeError):pass
   if abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>172800:continue
   try:
-   d=espn_json(league,'summary?event='+str(int(ev['id'])))
+   d=cached('summary:'+league+str(ev['id']), 86400 if m['status']=='finished' and m.get('actual_corners') else 900,lambda:espn_json(league,'summary?event='+str(int(ev['id']))))
    officials=d.get('gameInfo',{}).get('officials') or c.get('officials') or [];m['officials']=[str(o.get('displayName') or o.get('fullName') or '') for o in officials if isinstance(o,dict) and (o.get('displayName') or o.get('fullName'))]
    lineups=[]
    for roster in d.get('rosters',[]):
@@ -307,13 +320,49 @@ def proposal_lines(q,k):
  lo=math.floor(q['mean']-d-.5+1e-8)+.5
  hi=math.ceil(q['mean']+d-.5-1e-8)+.5
  return ([dict(side='Over',line=lo)] if lo>=.5 else [])+[dict(side='Under',line=hi)]
+
+CUPS={'FA Cup':('eng.fa','Anglia'),'EFL Cup':('eng.league_cup','Anglia'),'Copa del Rey':('esp.copa_del_rey','Hiszpania'),'DFB Pokal':('ger.dfb_pokal','Niemcy'),'Coppa Italia':('ita.coppa_italia','Włochy'),'Coupe de France':('fra.coupe_de_france','Francja')}
+ESPN.update({k:v[0] for k,v in CUPS.items()})
+def cup_matches(today,old,domestic):
+ from zoneinfo import ZoneInfo
+ out=[];zone=ZoneInfo('Europe/Warsaw')
+ for league,(code,country) in CUPS.items():
+  try:
+   dates=(today-dt.timedelta(days=1)).strftime('%Y%m%d')+'-'+(today+dt.timedelta(days=14)).strftime('%Y%m%d')
+   events=cached('cup:'+league+dates,21600,lambda:espn_json(league,'scoreboard?dates='+dates)).get('events',[])
+   if not events:continue
+   if any(e.get('date','')[:10] in (str(today),str(today-dt.timedelta(days=1))) for e in events):
+    fresh=cached('cuplive:'+league+str(today),240,lambda:espn_json(league,'scoreboard?dates='+(today-dt.timedelta(days=1)).strftime('%Y%m%d')+'-'+today.strftime('%Y%m%d'))).get('events',[])
+    events=list({str(e['id']):e for e in events+fresh}.values())
+   for ev in events:
+    c=ev['competitions'][0];teams={x['homeAway']:x for x in c['competitors']};kick=dt.datetime.fromisoformat(ev['date'].replace('Z','+00:00'));local=kick.astimezone(zone);st=c.get('status',{}).get('type',{});state=st.get('state');finished=st.get('completed') and st.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN')
+    m=dict(id='intl-'+code+'-'+str(ev['id']),league=league,country=country,date=str(local.date()),local_date=str(local.date()),time=local.strftime('%H:%M'),kickoff=kick.isoformat(),status='finished' if finished else 'scheduled',live_state=state,status_detail=st.get('name',''),score=None,predictions={},form={},h2h=[])
+    rows=domestic.get(country,[]);names={r[k] for r in rows for k in ('home','away')}
+    for k in ('home','away'):
+     t=teams[k]['team'];matches=[n for n in names if namekeys(n)&teamkeys(t)];m[k]=matches[0] if len(matches)==1 else t.get('displayName') or t['name'];m[k+'_crest']=t.get('logo')
+    # Only enable a cup fixture when both clubs have at least five verified corner histories.
+    if not predict(rows,m,5,'corners'):continue
+    m['predictions']={str(n):{k:predict(rows,m,n,k) for k in (*MARKETS,'corners_home','corners_away','goals_home','goals_away')} for n in (5,10,15,20)}
+    m['form']={t:history(rows,m,t) for t in (m['home'],m['away'])};m['h2h']=history(rows,m)
+    if finished or state=='in':
+     try:m['score']=[int(teams[k]['score']) for k in ('home','away')]
+     except (ValueError,KeyError,TypeError):pass
+    if finished and st.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL'):
+     cc=cached('cupcorners:'+m['id'],86400,lambda:intl_corners(league,ev['id'],teams))
+     if cc:m['actual_corners']=[cc['home'],cc['away']]
+    out.append(m)
+  except Exception as e:
+   print('Cup',league,e);out.extend(m for m in old.get('matches',[]) if m.get('league')==league)
+ return out
+
 def main():
  from zoneinfo import ZoneInfo
- today=dt.datetime.now(ZoneInfo('Europe/Warsaw')).date();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());matches=[];errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
+ today=dt.datetime.now(ZoneInfo('Europe/Warsaw')).date();y=today.year if today.month>=7 else today.year-1;season=f'{y%100:02}{(y+1)%100:02}';old=json.loads((ROOT/'data.json').read_text());CACHE.update(old.get("request_cache",{}));matches=[];domestic={};errors=[];success=0;archive=old.get("archive",{});now=dt.datetime.now(dt.timezone.utc)
  for folder,league,country in LEAGUES:
   try:
    rows=fetch(folder,'results',season);fixtures=fetch(folder,'fixtures',season);success+=1;logos=crests(league)
    rows=sorted({(r['date'],r['home'],r['away']):r for r in rows if r.get('date') and r.get('home') and r.get('away')}.values(),key=lambda r:r['date'])
+   domestic[country]=rows if country!="Europa" else domestic.get(country,[]);
    for r in rows:
     mid=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]
     if mid in archive and None not in pair(r,'goals'):
@@ -338,6 +387,7 @@ def main():
   except Exception as e:print('ESPN enrichment',league,e)
  retain_verified(matches,old)
  matches.extend(international_matches(today,old))
+ matches.extend(cup_matches(today,old,domestic))
  for m in matches:
   if m['id'].startswith('intl-') and m['id'] in archive and m['status']=='finished' and m.get('status_detail') in ('STATUS_FULL_TIME','STATUS_FINAL'):
    for k,v in {'goals':m.get('score'),'corners':m.get('actual_corners'),**m.get('actual_periods',{})}.items():
@@ -361,5 +411,5 @@ def main():
     entry['proposal_means']={k:m['predictions']['10'][k]['mean'] for k in entry['proposals']}
  if not success:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
- result={'intl_history':old.get('intl_history',{}),'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
+ result={'request_cache':{k:v for k,v in CACHE.items() if time.time()-v['at']<604800},'intl_history':old.get('intl_history',{}),'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
 if __name__=='__main__':main()
