@@ -88,6 +88,7 @@ def intl_row(ev):
  return r
 
 def intl_corners(league,event,teams):
+ if str(event).startswith('ss-'):return sofa_corners(event)
  if str(event).startswith('fm-'):return {}
  d=espn_json(league,'summary?event='+str(event));out={}
  for t in d.get('boxscore',{}).get('teams',[]):
@@ -256,19 +257,18 @@ RESERVE={
  'Mistrzostwa Europy':('',('euro','european championship')), 'Eliminacje ME':('',('euro qualification','euro qualifiers')),
  'Liga Narodów':('',('uefa nations league','nations league')), 'Mecze towarzyskie':('',('friendlies','international friendlies')),
  **{'Eliminacje MŚ '+k:('',('world cup qualification '+v,'world cup qualifiers '+v)) for k,v in [('UEFA','uefa'),('CONMEBOL','conmebol'),('AFC','afc'),('CAF','caf'),('CONCACAF','concacaf'),('OFC','ofc')]}}
-FAILED_CODES=set(); SOURCE_REPORT={}; RESERVE_FAILED=False
+FAILED_CODES=set(); SOURCE_REPORT={}; RESERVE_ERRORS={}
 
 def reserve_day(day):
- global RESERVE_FAILED
- if RESERVE_FAILED:raise RuntimeError('Reserve unavailable in this run')
+ if day in RESERVE_ERRORS:raise RuntimeError(RESERVE_ERRORS[day])
  def get():
   url='https://www.fotmob.com/api/data/matches?date='+day+'&timezone=UTC'
   with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:d=json.load(r)
   if not isinstance(d.get('leagues'),list):raise ValueError('missing leagues')
   return d
  try:return cached('reserve:'+day,240 if day<=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d') else 21600,get)
- except Exception:
-  RESERVE_FAILED=True;raise
+ except Exception as e:
+  RESERVE_ERRORS[day]=str(e);print("FotMob failure",day,repr(e));raise
 
 def reserve_events(league,day):
  country,aliases=RESERVE[league];out=[]
@@ -290,6 +290,53 @@ def reserve_events(league,day):
    except (KeyError,ValueError,TypeError) as e:print('Reserve event',league,e)
  return out
 
+SOFA_ERRORS={}
+SOFA_COUNTRIES={'POL':'Poland','TUR':'Turkey','NED':'Netherlands','BEL':'Belgium','POR':'Portugal','ENG':'England','ESP':'Spain','GER':'Germany','ITA':'Italy','FRA':'France'}
+SOFA_ALIASES={'Türkiye Kupası':('Turkiye Kupasi','Turkish Cup','Turkiye Cup','Ziraat Turkiye Kupasi','Turkish FA Cup'),'Puchar Polski':('Puchar Polski','Polish Cup','FA Cup'),'KNVB Beker':('KNVB Beker','KNVB Cup'),'Croky Cup':('Belgian Cup','Croky Cup','Beker van Belgie'),'Taça da Liga':('Taca da Liga','League Cup'),'Taça de Portugal':('Taca de Portugal',),'Pro League':('Pro League','First Division A','Jupiler Pro League')}
+def sofa_json(path):
+ url='https://www.sofascore.com/api/v1/'+path
+ with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'MatchLab/0.37','Accept':'application/json'}),timeout=10) as r:return json.load(r)
+def sofa_day(day):
+ if day in SOFA_ERRORS:raise RuntimeError(SOFA_ERRORS[day])
+ def get():
+  d=sofa_json('sport/football/scheduled-events/'+dt.datetime.strptime(day,'%Y%m%d').date().isoformat())
+  if not isinstance(d.get('events'),list):raise ValueError('missing events array')
+  return d
+ try:return cached('sofa:'+day,240 if day<=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d') else 21600,get)
+ except Exception as e:
+  SOFA_ERRORS[day]=str(e);print('SofaScore failure',day,repr(e));raise
+def sofa_events(league,day):
+ country,aliases=RESERVE[league];aliases={norm(x) for x in (*aliases,*SOFA_ALIASES.get(league,()))};out=[]
+ for m in sofa_day(day)['events']:
+  try:
+   t=m['tournament'];u=t.get('uniqueTournament') or {};cat=t.get('category') or u.get('category') or {};cn=norm(cat.get('name',''))
+   if country and cn not in {norm(SOFA_COUNTRIES[country]),'turkiye' if country=='TUR' else norm(SOFA_COUNTRIES[country])}:continue
+   if not country and cn not in {'world','europe','international','southamerica','asia','africa','northcentralamerica','oceania'}:continue
+   if not aliases.intersection({norm(t.get('name','')),norm(u.get('name',''))}):continue
+   st=m['status'];typ=st.get('type');code=st.get('code');state='in' if typ=='inprogress' else 'post' if typ=='finished' else 'pre'
+   name='STATUS_FULL_TIME' if typ=='finished' and code==100 else 'STATUS_FINAL_AET' if typ=='finished' and code==110 else 'STATUS_FINAL_PEN' if typ=='finished' and code==120 else 'STATUS_IN_PROGRESS' if state=='in' else 'STATUS_SCHEDULED' if typ=='notstarted' else 'STATUS_UNKNOWN'
+   teams=[]
+   for side in ('home','away'):
+    x=m[side+'Team'];sc=m.get(side+'Score',{});c={'homeAway':side,'team':{'id':str(x['id']),'name':x['name'],'displayName':x['name']}}
+    if sc.get('current') is not None:c['score']=sc['current']
+    if isinstance(sc.get('period1'),int):c['linescores']=[{'value':sc['period1']}]
+    teams.append(c)
+   out.append({'id':'ss-'+str(m['id']),'date':dt.datetime.fromtimestamp(m['startTimestamp'],dt.timezone.utc).isoformat(),'source':'SofaScore','competitions':[{'competitors':teams,'status':{'type':{'name':name,'state':state,'completed':typ=='finished'}}}]})
+  except (KeyError,ValueError,TypeError) as e:print('SofaScore event',league,e)
+ return out
+def sofa_corners(event):
+ d=sofa_json('event/'+str(event).removeprefix('ss-')+'/statistics')
+ for period in d.get('statistics',[]):
+  if period.get('period')!='ALL':continue
+  for group in period.get('groups',[]):
+   for item in group.get('statisticsItems',[]):
+    if item.get('key')=='cornerKicks' or item.get('name')=='Corner kicks':
+     try:
+      a,b=int(item.get('homeValue',item.get('home'))),int(item.get('awayValue',item.get('away')))
+      if min(a,b)>=0:return {'home':a,'away':b}
+     except (ValueError,TypeError):pass
+ return {}
+
 def scoreboard_events(league,today):
  events={};ok=0;fallback=0;missing=[]
  for offset in range(-2,16):
@@ -304,7 +351,14 @@ def scoreboard_events(league,today):
    print('ESPN daily',league,day,str(e));data=None
   if data is None or not data['events']:
    try:
-    rr=reserve_events(league,day);fallback+=1
+    rr=[];available=False
+    for provider in (reserve_events,sofa_events):
+     try:
+      rr=provider(league,day);available=True
+      if rr:break
+     except Exception as e:print(provider.__name__,league,day,str(e))
+    if not available:raise RuntimeError("Both reserve sources unavailable")
+    fallback+=1
     for ev in rr:events[str(ev['id'])]=ev
    except Exception as e:
     if data is None:missing.append(day)
@@ -376,6 +430,15 @@ def enrich(matches,league,today,archive,rows=(),folder=None,country=None):
     score=[int(teams[k]['score']) for k in ('home','away')];m['status']='finished';m['score']=score
     if m['id'] in archive and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL'):archive[m['id']]['actual']['goals']=sum(score)
    except (KeyError,ValueError,TypeError):pass
+  if ev.get('source')=='SofaScore':
+   if m['status']=='finished' and status.get('name')=='STATUS_FULL_TIME':
+    try:
+     cc=cached('sofacorners:'+str(ev['id']),86400,lambda:sofa_corners(ev['id']))
+     if cc:
+      m['actual_corners']=[cc['home'],cc['away']]
+      if m['id'] in archive:archive[m['id']]['actual']['corners']=sum(cc.values())
+    except Exception as e:print('SofaScore corners',league,e)
+   continue
   if ev.get('source')=='FotMob' or abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>172800:continue
   try:
    d=cached('summary:'+league+str(ev['id']), 86400 if m['status']=='finished' and m.get('actual_corners') else 900,lambda:espn_json(league,'summary?event='+str(int(ev['id']))))
