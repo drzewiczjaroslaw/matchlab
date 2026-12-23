@@ -321,7 +321,7 @@ def proposal_lines(q,k):
  hi=math.ceil(q['mean']+d-.5-1e-8)+.5
  return ([dict(side='Over',line=lo)] if lo>=.5 else [])+[dict(side='Under',line=hi)]
 
-CUPS={'FA Cup':('eng.fa','Anglia'),'EFL Cup':('eng.league_cup','Anglia'),'Copa del Rey':('esp.copa_del_rey','Hiszpania'),'DFB Pokal':('ger.dfb_pokal','Niemcy'),'Coppa Italia':('ita.coppa_italia','Włochy'),'Coupe de France':('fra.coupe_de_france','Francja')}
+CUPS={'FA Cup':('eng.fa','Anglia'),'EFL Cup':('eng.league_cup','Anglia'),'Copa del Rey':('esp.copa_del_rey','Hiszpania'),'DFB Pokal':('ger.dfb_pokal','Niemcy'),'Coppa Italia':('ita.coppa_italia','Włochy'),'Coupe de France':('fra.coupe_de_france','Francja'),'Puchar Polski':('pol.cup','Polska'),'Türkiye Kupası':('tur.cup','Turcja'),'KNVB Beker':('ned.knvb_beker','Holandia'),'Croky Cup':('bel.cup','Belgia'),'Taça de Portugal':('por.taca.portugal','Portugalia'),'Taça da Liga':('por.taca.liga','Portugalia')}
 ESPN.update({k:v[0] for k,v in CUPS.items()})
 def cup_matches(today,old,domestic):
  from zoneinfo import ZoneInfo
