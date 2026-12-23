@@ -1,3 +1,4 @@
+import urllib.error
 import time, re,unicodedata,csv,io,json,math,datetime as dt,hashlib,urllib.request,os,statistics
 from pathlib import Path
 ROOT=Path(__file__).parent
@@ -87,6 +88,7 @@ def intl_row(ev):
  return r
 
 def intl_corners(league,event,teams):
+ if str(event).startswith('fm-'):return {}
  d=espn_json(league,'summary?event='+str(event));out={}
  for t in d.get('boxscore',{}).get('teams',[]):
   side=next((k for k in ('home','away') if str(teams[k]['team']['id'])==str(t.get('team',{}).get('id'))),None)
@@ -191,11 +193,14 @@ def logo_for(logos,name):
 def espn_json(league,path):
  codes=[ESPN[league]]+{'Puchar Polski':['pol.puchar_polski'],'Taça de Portugal':['por.taca_de_portugal'],'Taça da Liga':['por.league_cup'],'Türkiye Kupası':['tur.turkish_cup']}.get(league,[])
  for code in codes:
+  if path.startswith('scoreboard?dates=') and code in FAILED_CODES:continue
   url='https://site.api.espn.com/apis/site/v2/sports/soccer/'+code+'/'+path
   try:
    with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:return json.load(r)
-  except Exception as e:last=e
- raise last
+  except Exception as e:
+   last=e
+   if path.startswith('scoreboard?dates=') and isinstance(e,urllib.error.HTTPError) and e.code==400:FAILED_CODES.add(code)
+ raise locals().get('last',RuntimeError('ESPN identifier rejected'))
 def teamkeys(t):
  return set().union(*(namekeys(t[k]) for k in ('displayName','shortDisplayName','name','location','abbreviation') if t.get(k)))
 # Explicit club aliases; never use fuzzy substring matching.
@@ -222,7 +227,7 @@ ALIASES.update({
  'angerssco':'angers','estrelaamadora':'estrela',
  'maritimom':'maritimo','slbenfica':'benfica','estorilpraia':'estoril',
  'excelsiorrotterdam':'excelsior','azalkmaar':'az','erzurumbb':'erzurumspor',
- 'amedsfk':'amedspor','amed':'amedspor'})
+ 'amedsfk':'amedspor','amed':'amedspor','losclille':'lille','losc':'lille','rcstrasbourgal sace'.replace(' ',''):'strasbourg','strasbourgal sace'.replace(' ',''):'strasbourg','havreathleticclub':'lehavre','lehavreac':'lehavre'})
 def namekeys(v):
  words=re.findall(r'[a-z0-9]+',unicodedata.normalize('NFKD',v.lower().replace('ı','i').replace('ł','l')).encode('ascii','ignore').decode())
  raw=norm(v);variants={raw}
@@ -231,20 +236,82 @@ def namekeys(v):
  while len(words)>1 and words[-1] in affixes:words.pop()
  variants.add(''.join(words))
  return {ALIASES.get(k,k) for k in variants if k}
+# Exact country and competition aliases for the reserve daily scoreboard.
+RESERVE={
+ 'Ekstraklasa':('POL',('ekstraklasa',)), 'Puchar Polski':('POL',('fa cup','polish cup','puchar polski')),
+ 'Türkiye Kupası':('TUR',('cup','turkish cup','turkiye kupasi','ziraat turkiye kupasi')),
+ 'KNVB Beker':('NED',('knvb cup','knvb beker','cup')),
+ 'Croky Cup':('BEL',('cup','belgian cup','croky cup')),
+ 'Taça da Liga':('POR',('league cup','taca da liga','allianz cup')),
+ 'Premier League':('ENG',('premier league',)), 'La Liga':('ESP',('laliga','la liga')),
+ 'Bundesliga':('GER',('bundesliga',)), 'Serie A':('ITA',('serie a',)), 'Ligue 1':('FRA',('ligue 1',)),
+ 'Primeira Liga':('POR',('liga portugal','primeira liga')), 'Eredivisie':('NED',('eredivisie',)),
+ 'Pro League':('BEL',('first division a','pro league','belgian pro league','jupiler pro league')),
+ 'Süper Lig':('TUR',('super lig',)), 'FA Cup':('ENG',('fa cup',)), 'EFL Cup':('ENG',('efl cup','league cup','carabao cup')),
+ 'Copa del Rey':('ESP',('copa del rey',)), 'DFB Pokal':('GER',('dfb pokal','dfb cup')),
+ 'Coppa Italia':('ITA',('coppa italia',)), 'Coupe de France':('FRA',('coupe de france',)),
+ 'Taça de Portugal':('POR',('taca de portugal','fa cup')), 'Liga Mistrzów':('',('champions league','uefa champions league')),
+ 'Liga Europy':('',('europa league','uefa europa league')), 'Liga Konferencji':('',('conference league','uefa conference league')),
+ 'Mistrzostwa Świata':('',('world cup','fifa world cup')), 'Klubowe Mistrzostwa Świata':('',('club world cup','fifa club world cup')),
+ 'Mistrzostwa Europy':('',('euro','european championship')), 'Eliminacje ME':('',('euro qualification','euro qualifiers')),
+ 'Liga Narodów':('',('uefa nations league','nations league')), 'Mecze towarzyskie':('',('friendlies','international friendlies')),
+ **{'Eliminacje MŚ '+k:('',('world cup qualification '+v,'world cup qualifiers '+v)) for k,v in [('UEFA','uefa'),('CONMEBOL','conmebol'),('AFC','afc'),('CAF','caf'),('CONCACAF','concacaf'),('OFC','ofc')]}}
+FAILED_CODES=set(); SOURCE_REPORT={}; RESERVE_FAILED=False
+
+def reserve_day(day):
+ global RESERVE_FAILED
+ if RESERVE_FAILED:raise RuntimeError('Reserve unavailable in this run')
+ def get():
+  url='https://www.fotmob.com/api/data/matches?date='+day+'&timezone=UTC'
+  with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'}),timeout=10) as r:d=json.load(r)
+  if not isinstance(d.get('leagues'),list):raise ValueError('missing leagues')
+  return d
+ try:return cached('reserve:'+day,240 if day<=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d') else 21600,get)
+ except Exception:
+  RESERVE_FAILED=True;raise
+
+def reserve_events(league,day):
+ country,aliases=RESERVE[league];out=[]
+ for lg in reserve_day(day)['leagues']:
+  if country and lg.get('ccode','').upper()!=country:continue
+  if norm(lg.get('name','')) not in {norm(x) for x in aliases}:continue
+  for m in lg.get('matches',[]):
+   try:
+    st=m['status'];reason=st.get('reason') or {};short=reason.get('short','');finished=bool(st.get('finished'));cancel=bool(st.get('cancelled') or short in ('PP','Postp','Canc','Abd'));started=bool(st.get('started'))
+    if cancel:state='pre';name='STATUS_POSTPONED'
+    elif finished:state='post';name='STATUS_FULL_TIME' if short=='FT' else 'STATUS_FINAL_AET' if short in ('AET','ET') else 'STATUS_FINAL_PEN' if short in ('Pen','PEN') else 'STATUS_UNKNOWN'
+    else:state='in' if started else 'pre';name='STATUS_IN_PROGRESS' if started else 'STATUS_SCHEDULED'
+    kick=st.get('utcTime') or dt.datetime.fromtimestamp(float(m['timeTS'])/1000,dt.timezone.utc).isoformat();teams=[]
+    for side in ('home','away'):
+     t=m[side];team={'id':str(t['id']),'displayName':t.get('longName') or t['name'],'name':t['name']};c={'homeAway':side,'team':team}
+     if t.get('score') is not None:c['score']=t['score']
+     teams.append(c)
+    out.append({'id':'fm-'+str(m['id']),'date':kick,'source':'FotMob','competitions':[{'competitors':teams,'status':{'type':{'name':name,'state':state,'completed':finished and not cancel}}}]})
+   except (KeyError,ValueError,TypeError) as e:print('Reserve event',league,e)
+ return out
+
 def scoreboard_events(league,today):
- # Avoid the optional limit parameter and isolate failures by calendar day.
- events={};ok=0
+ events={};ok=0;fallback=0;missing=[]
  for offset in range(-2,16):
-  day=(today+dt.timedelta(days=offset)).strftime('%Y%m%d')
+  day=(today+dt.timedelta(days=offset)).strftime('%Y%m%d');data=None
   try:
-   data=cached("score:"+league+day, 240 if offset in (-1,0) else 21600,lambda:espn_json(league,"scoreboard?dates="+day))
+   data=cached('score:'+league+day,240 if offset in (-1,0) else 21600,lambda:espn_json(league,'scoreboard?dates='+day))
    if not isinstance(data.get('events'),list):raise ValueError('missing events array')
    ok+=1
    for ev in data['events']:
     if ev.get('id'):events[str(ev['id'])]=ev
-  except Exception as e:print('ESPN daily',league,day,str(e))
- print('ESPN days',league,ok,'/ 18')
- if not ok:raise RuntimeError("No scoreboard available: "+league)
+  except Exception as e:
+   print('ESPN daily',league,day,str(e));data=None
+  if data is None or not data['events']:
+   try:
+    rr=reserve_events(league,day);fallback+=1
+    for ev in rr:events[str(ev['id'])]=ev
+   except Exception as e:
+    if data is None:missing.append(day)
+    print('Reserve daily',league,day,e)
+ SOURCE_REPORT[league]={'espn_days':ok,'reserve_days':fallback,'missing_days':missing,'events':len(events)}
+ print('Scoreboard',league,'ESPN',ok,'reserve',fallback,'missing',len(missing),'events',len(events))
+ if missing and not ok and not fallback:raise RuntimeError('No scoreboard available: '+league)
  return list(events.values())
 
 def retain_verified(matches,old):
@@ -303,13 +370,13 @@ def enrich(matches,league,today,archive,rows=(),folder=None,country=None):
   for side in ('home','away'):
    t=teams[side]['team'];logo=t.get('logo') or next((x.get('href') for x in t.get('logos',[]) if x.get('href')),None)
    if isinstance(logo,str) and logo.startswith('https://'):m[side+'_crest']=logo
-  m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']='ESPN';status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state;m['status_detail']=status.get('name','')
+  m['kickoff']=kick.isoformat();m['time']=kick.astimezone(zone).strftime('%H:%M');m['local_date']=kick.astimezone(zone).date().isoformat();m['extra_source']=ev.get('source','ESPN');status=c.get('status',ev.get('status',{})).get('type',{});state=status.get('state');m['live_state']=state;m['status_detail']=status.get('name','')
   if status.get('completed') and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL','STATUS_FINAL_AET','STATUS_FINAL_PEN'):
    try:
     score=[int(teams[k]['score']) for k in ('home','away')];m['status']='finished';m['score']=score
     if m['id'] in archive and status.get('name') in ('STATUS_FULL_TIME','STATUS_FINAL'):archive[m['id']]['actual']['goals']=sum(score)
    except (KeyError,ValueError,TypeError):pass
-  if abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>172800:continue
+  if ev.get('source')=='FotMob' or abs((kick-dt.datetime.now(dt.timezone.utc)).total_seconds())>172800:continue
   try:
    d=cached('summary:'+league+str(ev['id']), 86400 if m['status']=='finished' and m.get('actual_corners') else 900,lambda:espn_json(league,'summary?event='+str(int(ev['id']))))
    officials=d.get('gameInfo',{}).get('officials') or c.get('officials') or [];m['officials']=[str(o.get('displayName') or o.get('fullName') or '') for o in officials if isinstance(o,dict) and (o.get('displayName') or o.get('fullName'))]
@@ -341,7 +408,7 @@ def proposal_lines(q,k):
  hi=math.ceil(q['mean']+d-.5-1e-8)+.5
  return ([dict(side='Over',line=lo)] if lo>=.5 else [])+[dict(side='Under',line=hi)]
 
-CUPS={'FA Cup':('eng.fa','Anglia'),'EFL Cup':('eng.league_cup','Anglia'),'Copa del Rey':('esp.copa_del_rey','Hiszpania'),'DFB Pokal':('ger.dfb_pokal','Niemcy'),'Coppa Italia':('ita.coppa_italia','Włochy'),'Coupe de France':('fra.coupe_de_france','Francja'),'Puchar Polski':('pol.cup','Polska'),'Türkiye Kupası':('tur.cup','Turcja'),'KNVB Beker':('ned.knvb_beker','Holandia'),'Croky Cup':('bel.cup','Belgia'),'Taça de Portugal':('por.taca.portugal','Portugalia'),'Taça da Liga':('por.taca.liga','Portugalia')}
+CUPS={'FA Cup':('eng.fa','Anglia'),'EFL Cup':('eng.league_cup','Anglia'),'Copa del Rey':('esp.copa_del_rey','Hiszpania'),'DFB Pokal':('ger.dfb_pokal','Niemcy'),'Coppa Italia':('ita.coppa_italia','Włochy'),'Coupe de France':('fra.coupe_de_france','Francja'),'Puchar Polski':('pol.cup','Polska'),'Türkiye Kupası':('tur.cup','Turcja'),'KNVB Beker':('ned.cup','Holandia'),'Croky Cup':('bel.cup','Belgia'),'Taça de Portugal':('por.taca.portugal','Portugalia'),'Taça da Liga':('por.taca.liga','Portugalia')}
 ESPN.update({k:v[0] for k,v in CUPS.items()})
 def cup_matches(today,old,domestic):
  from zoneinfo import ZoneInfo
@@ -408,6 +475,14 @@ def main():
  retain_verified(matches,old)
  matches.extend(international_matches(today,old))
  matches.extend(cup_matches(today,old,domestic))
+ # Keep previous fixtures for dates whose providers failed, and preserve IDs across providers.
+ for o in old.get('matches',[]):
+  report=SOURCE_REPORT.get(o.get('league'),{});day=o.get('date','').replace('-','')
+  if day in report.get('missing_days',[]) and not any(m['id']==o['id'] for m in matches):matches.append(dict(o,live_state=None))
+ for m in matches:
+  if not m['id'].startswith('intl-'):continue
+  candidates=[o for o in old.get('matches',[]) if o.get('league')==m['league'] and o.get('date')==m['date'] and namekeys(o['home'])&namekeys(m['home']) and namekeys(o['away'])&namekeys(m['away'])]
+  if len(candidates)==1:m['id']=candidates[0]['id']
  retain_verified(matches,old)
  for m in matches:
   if m['id'].startswith('intl-') and m['id'] in archive and m['status']=='finished' and m.get('status_detail') in ('STATUS_FULL_TIME','STATUS_FINAL'):
@@ -432,5 +507,5 @@ def main():
     entry['proposal_means']={k:m['predictions']['10'][k]['mean'] for k in entry['proposals']}
  if not success and not matches:raise RuntimeError('No source available; previous data retained')
  print('Herby:',sum(bool(m.get(k+'_crest')) for m in matches for k in ('home','away')),'/',2*len(matches))
- result={'request_cache':{k:v for k,v in CACHE.items() if time.time()-v['at']<604800},'intl_history':old.get('intl_history',{}),'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
+ result={'request_cache':{k:v for k,v in CACHE.items() if time.time()-v['at']<604800},'intl_history':old.get('intl_history',{}),'updated':dt.datetime.now(dt.timezone.utc).isoformat(),'matches':list({m['id']:m for m in sorted(matches,key=lambda m:m['status']=='finished')}.values()),'errors':errors,'source_report':SOURCE_REPORT,'archive':{k:v for k,v in archive.items() if v['date']>=str(today-dt.timedelta(days=100))},'performance':{'message':'Model 0.4, prognozy niekalibrowane.'}};tmp=ROOT/'data.tmp';tmp.write_text(json.dumps(result,ensure_ascii=False));os.replace(tmp,ROOT/'data.json')
 if __name__=='__main__':main()
