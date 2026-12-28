@@ -3,7 +3,7 @@ import time, re,unicodedata,csv,io,json,math,datetime as dt,hashlib,urllib.reque
 from pathlib import Path
 ROOT=Path(__file__).parent
 BASE='https://raw.githubusercontent.com/oladeeayo/open-matchday/master/data/'
-LEAGUES=[('ENG_1_premier-league','Premier League','Anglia'),('ESP_1_la-liga','La Liga','Hiszpania'),('GER_1_bundesliga','Bundesliga','Niemcy'),('ITA_1_serie-a','Serie A','Włochy'),('FRA_1_ligue-1','Ligue 1','Francja'),('POR_1_primeira-liga','Primeira Liga','Portugalia'),('NED_1_eredivisie','Eredivisie','Holandia'),('POL_1_ekstraklasa','Ekstraklasa','Polska'),('BEL_1_pro-league','Pro League','Belgia'),('TUR_1_super-lig','Süper Lig','Turcja'),('UEFA_1_champions-league','Liga Mistrzów','Europa'),('UEFA_1_europa-league','Liga Europy','Europa'),('UEFA_1_conference-league','Liga Konferencji','Europa')]
+LEAGUES=[('ENG_1_premier-league','Premier League','Anglia'),('ENG_5_national-league','National League','Anglia'),('ESP_1_la-liga','La Liga','Hiszpania'),('GER_1_bundesliga','Bundesliga','Niemcy'),('ITA_1_serie-a','Serie A','Włochy'),('FRA_1_ligue-1','Ligue 1','Francja'),('POR_1_primeira-liga','Primeira Liga','Portugalia'),('NED_1_eredivisie','Eredivisie','Holandia'),('POL_1_ekstraklasa','Ekstraklasa','Polska'),('BEL_1_pro-league','Pro League','Belgia'),('TUR_1_super-lig','Süper Lig','Turcja'),('UEFA_1_champions-league','Liga Mistrzów','Europa'),('UEFA_1_europa-league','Liga Europy','Europa'),('UEFA_1_conference-league','Liga Konferencji','Europa')]
 CACHE={}
 def cached(key,ttl,fn):
  entry=CACHE.get(key,{})
@@ -72,7 +72,7 @@ def history(rows,m,team=None):
   a,b=pair(r,'goals');c,d=pair(r,'corners')
   out.append(dict(date=r['date'],home=r['home'],away=r['away'],goals=f'{a}:{b}' if None not in (a,b) else 'brak',corners=f'{c}:{d}' if None not in (c,d) else 'brak',**{k:':'.join(map(str,pair(r,k))) for k in ('corners_1h','corners_2h','goals_1h','goals_2h') if None not in pair(r,k)}))
  return out[-20:][::-1]
-ESPN={'Premier League':'eng.1','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
+ESPN={'Premier League':'eng.1','National League':'eng.5','La Liga':'esp.1','Bundesliga':'ger.1','Serie A':'ita.1','Ligue 1':'fra.1','Primeira Liga':'por.1','Eredivisie':'ned.1','Ekstraklasa':'pol.1','Pro League':'bel.1','Süper Lig':'tur.1','Liga Mistrzów':'uefa.champions','Liga Europy':'uefa.europa','Liga Konferencji':'uefa.europa.conf'}
 INTERNATIONAL={'Mistrzostwa Świata':'fifa.world','Klubowe Mistrzostwa Świata':'fifa.cwc','Eliminacje MŚ UEFA':'fifa.worldq.uefa','Eliminacje MŚ CONMEBOL':'fifa.worldq.conmebol','Eliminacje MŚ AFC':'fifa.worldq.afc','Eliminacje MŚ CAF':'fifa.worldq.caf','Eliminacje MŚ CONCACAF':'fifa.worldq.concacaf','Eliminacje MŚ OFC':'fifa.worldq.ofc','Mistrzostwa Europy':'uefa.euro','Eliminacje ME':'uefa.euroq','Liga Narodów':'uefa.nations','Mecze towarzyskie':'fifa.friendly'}
 ESPN.update(INTERNATIONAL)
 def intl_row(ev):
@@ -383,7 +383,7 @@ def main():
    rows=fetch(folder,'results',season);league_rows[league]=rows;fixtures=fetch(folder,'fixtures',season);success+=1;logos=crests(league)
    rows=sorted({(r['date'],r['home'],r['away']):r for r in rows if r.get('date') and r.get('home') and r.get('away')}.values(),key=lambda r:r['date'])
    league_rows[league]=rows
-   domestic[country]=rows if country!="Europa" else domestic.get(country,[]);
+   if league != "National League":domestic[country]=rows if country!="Europa" else domestic.get(country,[]);
    for r in rows:
     mid=hashlib.sha256((folder+r['date']+r['home']+r['away']).encode()).hexdigest()[:20]
     if mid in archive and None not in pair(r,'goals'):
