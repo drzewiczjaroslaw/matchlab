@@ -62,7 +62,12 @@ def predict(rows,m,n,k):
  dist=distribution(mean,statistics.variance(vals));lines=[]
  for i in range(0,20 if k.startswith('corners') else 8):
   p=round(100*min(1,sum(dist[:i+1])));lines.extend([dict(side='Under',line=i+.5,p=p),dict(side='Over',line=i+.5,p=100-p)])
- return dict(mean=round(mean,1),reliability='wysoka' if min(map(len,hist))>=10 and min(map(len,hist))==n else 'średnia' if min(map(len,hist))>=8 else 'niska',lines=lines)
+ sample=min(map(len,hist))
+ venue=min(sum(v[1]==(i==0) for v in hst) for i,hst in enumerate(hist))
+ volatility=statistics.stdev(vals)/max(1,statistics.mean(vals))
+ drift=max(abs(statistics.mean(sum(v[0]) for v in hst[-3:])-statistics.mean(sum(v[0]) for v in hst))/max(1,statistics.mean(sum(v[0]) for v in hst)) for hst in hist)
+ reliability='wysoka' if sample>=10 and sample==n and venue>=3 and volatility<=0.8 and drift<=0.5 else 'średnia' if sample>=8 and venue>=2 and volatility<=1.2 and drift<=0.8 else 'niska'
+ return dict(mean=round(mean,1),reliability=reliability,quality=dict(sample=sample,venue=venue,volatility=round(volatility,3),drift=round(drift,3)),lines=lines)
 def history(rows,m,team=None):
  out=[]
  for r in rows:
